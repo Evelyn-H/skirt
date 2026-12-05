@@ -1,0 +1,12 @@
+[package]
+name = "skirt-node"
+description = "veilid node lifecycle, event dispatch and network state"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+veilid-core.workspace = true

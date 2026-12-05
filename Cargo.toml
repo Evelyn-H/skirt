@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/skirt-core", "crates/skirt"]
+members = ["crates/skirt-core", "crates/skirt-node", "crates/skirt"]
 
 [workspace.package]
 version = "0.1.0"
@@ -15,6 +15,7 @@ data-encoding = "2"
 postcard = { version = "1.2", default-features = false, features = ["use-std"] }
 serde = { version = "1", features = ["derive"] }
 thiserror = "2"
+tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 veilid-core = "0.5.8"
