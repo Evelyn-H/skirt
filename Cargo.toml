@@ -11,8 +11,10 @@ rust-version = "1.89"
 anyhow = "1"
 bytes = { version = "1", features = ["serde"] }
 clap = { version = "4", features = ["derive"] }
+data-encoding = "2"
 postcard = { version = "1.2", default-features = false, features = ["use-std"] }
 serde = { version = "1", features = ["derive"] }
 thiserror = "2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+veilid-core = "0.5.8"
