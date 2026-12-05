@@ -1,0 +1,12 @@
+[package]
+name = "skirt"
+description = "a socks5 proxy and tunnel over veilid - cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+skirt-core = { path = "../skirt-core", version = "0.1.0" }
+tracing-subscriber.workspace = true

@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 /// protocol version carried in [`Request::Hello`].
 pub const VERSION: u16 = 1;
 
-/// app_message payload, either direction.
+/// `app_message` payload, either direction.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Message {
     /// one quic datagram, tagged with the session it belongs to.
@@ -18,7 +18,7 @@ pub enum Message {
     Goodbye { session: Bytes },
 }
 
-/// app_call payload, client to server.
+/// `app_call` payload, client to server.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Request {
     /// initiates a session. `route` is the client's private route blob.
@@ -27,7 +27,7 @@ pub enum Request {
     RouteUpdate { session: Bytes, route: Bytes },
 }
 
-/// app_call reply, server to client.
+/// `app_call` reply, server to client.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Reply {
     /// session accepted. `session` tags every frame from here on.
@@ -91,9 +91,6 @@ impl_codec!(Request);
 impl_codec!(Reply);
 
 
-// ==== TESTS ====
-
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -102,7 +99,7 @@ mod tests {
         Bytes::from_static(b"0123456789abcdef0123456789abcdef")
     }
 
-    fn first(encoded: Vec<u8>) -> u8 {
+    fn first(encoded: &[u8]) -> u8 {
         encoded[0]
     }
 
@@ -153,7 +150,7 @@ mod tests {
         let empty = Bytes::new;
         assert_eq!(
             first(
-                Message::Frame {
+                &Message::Frame {
                     session: empty(),
                     datagram: empty(),
                 }
@@ -162,10 +159,10 @@ mod tests {
             ),
             0
         );
-        assert_eq!(first(Message::Goodbye { session: empty() }.encode().unwrap()), 1);
+        assert_eq!(first(&Message::Goodbye { session: empty() }.encode().unwrap()), 1);
         assert_eq!(
             first(
-                Request::Hello {
+                &Request::Hello {
                     version: 0,
                     route: empty(),
                 }
@@ -176,7 +173,7 @@ mod tests {
         );
         assert_eq!(
             first(
-                Request::RouteUpdate {
+                &Request::RouteUpdate {
                     session: empty(),
                     route: empty(),
                 }
@@ -185,9 +182,9 @@ mod tests {
             ),
             1
         );
-        assert_eq!(first(Reply::Welcome { session: empty() }.encode().unwrap()), 0);
-        assert_eq!(first(Reply::Rejected { reason: 0 }.encode().unwrap()), 1);
-        assert_eq!(first(Reply::Ack.encode().unwrap()), 2);
+        assert_eq!(first(&Reply::Welcome { session: empty() }.encode().unwrap()), 0);
+        assert_eq!(first(&Reply::Rejected { reason: 0 }.encode().unwrap()), 1);
+        assert_eq!(first(&Reply::Ack.encode().unwrap()), 2);
     }
 
     #[test]

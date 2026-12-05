@@ -1,6 +1,6 @@
 [package]
 name = "skirt-core"
-description = "veilid socks proxy"
+description = "a socks5 proxy and tunnel over veilid - library"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,3 +10,4 @@ bytes.workspace = true
 postcard.workspace = true
 serde.workspace = true
 thiserror.workspace = true
+tracing.workspace = true

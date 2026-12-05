@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/skirt-core"]
+members = ["crates/skirt-core", "crates/skirt"]
 
 [workspace.package]
 version = "0.1.0"
@@ -8,7 +8,11 @@ edition = "2024"
 rust-version = "1.89"
 
 [workspace.dependencies]
+anyhow = "1"
 bytes = { version = "1", features = ["serde"] }
+clap = { version = "4", features = ["derive"] }
 postcard = { version = "1.2", default-features = false, features = ["use-std"] }
 serde = { version = "1", features = ["derive"] }
 thiserror = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
