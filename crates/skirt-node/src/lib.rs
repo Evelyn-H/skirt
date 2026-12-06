@@ -4,8 +4,8 @@
 //! it knows nothing about skirt,
 //! so it stays usable from any program that wants the same shape.
 //!
-//! handlers run inline on veilid's own threads, so they must not block or await.
-//! dispatch snapshots the chain first, so a handler may safely add another handler.
+//! handlers run inline on veilid's own threads, so they must not block or await,
+//! add handlers, or close the node.
 
 pub mod connection;
 pub mod network;

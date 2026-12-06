@@ -1,6 +1,5 @@
 //! veilid node management
 
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use tokio::sync::watch;
@@ -13,30 +12,19 @@ use veilid_core::{
 use crate::network::{NetworkState, NetworkWatcher, watch_network_state};
 use crate::updates::{HandlerChain, UpdateDispatch, UpdateHandler, UpdateLogger};
 
-/// to guard against multiple calls to init
-static RUNNING: AtomicBool = AtomicBool::new(false);
-
-fn claim() -> Result<(), ConnectionError> {
-    RUNNING
-        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-        .map(|_| ())
-        .map_err(|_| ConnectionError::AlreadyRunning)
-}
-
-pub const CRYPTO_KIND: CryptoKind = veilid_core::CRYPTO_KIND_VLD0;
-
 /// global api reference so we can use it in the crypto helper below
 static API: OnceLock<VeilidAPI> = OnceLock::new();
 
 /// run a closure with access to the veilid cryptosystem
 /// this is a shortcut to avoid threading a [`Connection`] through everywhere
 /// tho if you do have access to a [`Connection`] at the callsite, using that is preferable
-pub fn with_crypto<T>(f: impl FnOnce(CryptoSystemGuard<'_>) -> T) -> Result<T, ConnectionError> {
+pub fn with_crypto<T>(
+    kind: CryptoKind,
+    f: impl FnOnce(CryptoSystemGuard<'_>) -> T,
+) -> Result<T, ConnectionError> {
     let api = API.get().ok_or(ConnectionError::Closed)?;
     let crypto = api.crypto().map_err(|_| ConnectionError::Closed)?;
-    let system = crypto
-        .get(CRYPTO_KIND)
-        .ok_or(ConnectionError::CryptoKind(CRYPTO_KIND))?;
+    let system = crypto.get(kind).ok_or(ConnectionError::CryptoKind(kind))?;
     Ok(f(system))
 }
 
@@ -44,10 +32,10 @@ pub fn with_crypto<T>(f: impl FnOnce(CryptoSystemGuard<'_>) -> T) -> Result<T, C
 #[derive(Clone)]
 pub struct Connection(Arc<Inner>);
 
-pub(crate) struct Inner {
+struct Inner {
     // declared first, so dropping the connection stops the tasks before the node.
     stop: Mutex<Option<StopSource>>,
-    pub(crate) api: VeilidAPI,
+    api: VeilidAPI,
     handlers: Arc<HandlerChain>,
     state: watch::Receiver<NetworkState>,
 }
@@ -56,31 +44,19 @@ impl Connection {
     /// start a veilid node
     /// (without attaching it to the network so tests can run offline)
     ///
-    /// one node per process. a second call to [`Connection::init`] will return an error.
+    /// one node per process. calling this twice is unsupported and errors.
+    /// that includes after [`Connection::close`], which ends the node for good.
     pub async fn init(config: VeilidConfig) -> Result<Self, ConnectionError> {
-        // make sure we don't start a second node
-        claim()?;
-
         // set up the event handler chain
         let handlers = Arc::new(HandlerChain::new());
         let dispatch = Arc::new(UpdateDispatch::new(Arc::clone(&handlers)));
         let callback = Arc::new(move |update: VeilidUpdate| dispatch.update(&update));
 
         // and start veilid
-        let api = match veilid_core::api_startup(callback, config).await {
-            Ok(api) => api,
-            Err(e) => {
-                RUNNING.store(false, Ordering::SeqCst);
-                return Err(ConnectionError::Startup(e.to_string()));
-            }
-        };
-
-        // "this should never happen"
-        // but you never know so let's fail gracefully
-        if API.set(api.clone()).is_err() {
-            RUNNING.store(false, Ordering::SeqCst);
-            return Err(ConnectionError::AlreadyRunning);
-        }
+        let api = veilid_core::api_startup(callback, config)
+            .await
+            .map_err(|e| ConnectionError::Startup(e.to_string()))?;
+        let _ = API.set(api.clone());
 
         // initialise our network status monitoring
         let stop = StopSource::new();
@@ -94,24 +70,22 @@ impl Connection {
         handlers.add(UpdateLogger);
 
         //  and finally put it all together
-        let connection = Self(Arc::new(Inner {
+        Ok(Self(Arc::new(Inner {
             stop: Mutex::new(Some(stop)),
             api,
             handlers,
             state,
-        }));
-
-        Ok(connection)
+        })))
     }
 
     /// kicks of the veilid network attachment.
-    /// use [`Connection::wait_for_attachment`] to wait for readiness.
+    /// use [`Connection::wait_for_network`] to wait for readiness.
     pub async fn attach(&self) -> Result<(), ConnectionError> {
         self.0
             .api
             .attach()
             .await
-            .map_err(|e| ConnectionError::Startup(e.to_string()))
+            .map_err(|e| ConnectionError::Attach(e.to_string()))
     }
 
     /// waits until the node is attached and reachable online.
@@ -162,8 +136,8 @@ impl Connection {
 pub enum ConnectionError {
     #[error("veilid startup failed: {0}")]
     Startup(String),
-    #[error("a node already runs in this process")]
-    AlreadyRunning,
+    #[error("veilid attach failed: {0}")]
+    Attach(String),
     #[error("the node is shut down")]
     Closed,
     #[error("unsupported crypto kind: {0}")]

@@ -148,10 +148,19 @@ pub struct UpdateLogger;
 
 impl UpdateHandler for UpdateLogger {
     fn app_message(&self, message: &VeilidAppMessage) {
-        tracing::debug!(message = ?message, "veilid app message");
+        tracing::debug!(
+            len = message.message().len(),
+            route = ?message.route_id(),
+            "veilid app message"
+        );
     }
     fn app_call(&self, call: &VeilidAppCall) {
-        tracing::debug!(call = ?call, "veilid app call");
+        tracing::debug!(
+            len = call.message().len(),
+            route = ?call.route_id(),
+            id = ?call.id(),
+            "veilid app call"
+        );
     }
     fn state_attachment(&self, attachment: &VeilidStateAttachment) {
         tracing::debug!(attachment = ?attachment, "veilid attachment state");

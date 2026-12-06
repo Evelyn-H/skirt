@@ -38,13 +38,13 @@ pub fn is_online(attachment: &VeilidStateAttachment) -> bool {
 }
 
 /// monitors veilid network events and exposes watchers
-pub struct NetworkWatcher {
+pub(crate) struct NetworkWatcher {
     attachment: watch::Sender<VeilidStateAttachment>,
     network: watch::Sender<VeilidStateNetwork>,
 }
 
 impl NetworkWatcher {
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let (attachment, _) = watch::channel(VeilidStateAttachment::default());
         let (network, _) = watch::channel(VeilidStateNetwork::default());
         Self {
@@ -53,18 +53,12 @@ impl NetworkWatcher {
         }
     }
 
-    pub fn subscribe_attachment(&self) -> watch::Receiver<VeilidStateAttachment> {
+    pub(crate) fn subscribe_attachment(&self) -> watch::Receiver<VeilidStateAttachment> {
         self.attachment.subscribe()
     }
 
-    pub fn subscribe_network(&self) -> watch::Receiver<VeilidStateNetwork> {
+    pub(crate) fn subscribe_network(&self) -> watch::Receiver<VeilidStateNetwork> {
         self.network.subscribe()
-    }
-}
-
-impl Default for NetworkWatcher {
-    fn default() -> Self {
-        Self::new()
     }
 }
 
