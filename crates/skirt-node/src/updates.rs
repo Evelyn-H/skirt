@@ -2,6 +2,9 @@
 
 use std::sync::{Arc, RwLock};
 
+use veilid_core::UpdateCallback;
+use veilid_core::tools::spawn::spawn_detached;
+use veilid_core::tools::stop_token::StopToken;
 use veilid_core::{
     VeilidAppCall, VeilidAppMessage, VeilidLog, VeilidRouteChange, VeilidStateAttachment,
     VeilidStateConfig, VeilidStateNetwork, VeilidUpdate, VeilidValueChange,
@@ -13,7 +16,7 @@ use veilid_core::{
 /// receives veilid updates. every method does nothing by default,
 /// so a handler only implements what it needs.
 ///
-/// handlers run inline on veilid's threads and may not block or await.
+/// handlers run on the drain background task, in order, and must not block or await:
 pub trait UpdateHandler {
     fn log(&self, _log: &VeilidLog) {}
     fn app_message(&self, _message: &VeilidAppMessage) {}
@@ -83,6 +86,20 @@ impl HandlerChain {
             f(handler.as_ref());
         }
     }
+
+    fn dispatch(&self, update: &VeilidUpdate) {
+        match update {
+            VeilidUpdate::Log(log) => self.log(log),
+            VeilidUpdate::AppMessage(message) => self.app_message(message),
+            VeilidUpdate::AppCall(call) => self.app_call(call),
+            VeilidUpdate::Attachment(attachment) => self.state_attachment(attachment),
+            VeilidUpdate::Network(network) => self.state_network(network),
+            VeilidUpdate::Config(config) => self.state_config(config),
+            VeilidUpdate::RouteChange(change) => self.route_change(change),
+            VeilidUpdate::ValueChange(change) => self.value_change(change),
+            VeilidUpdate::Shutdown => self.shutdown(),
+        }
+    }
 }
 
 impl UpdateHandler for HandlerChain {
@@ -115,28 +132,60 @@ impl UpdateHandler for HandlerChain {
     }
 }
 
-/// the callback veilid calls. routes each update to a [`HandlerChain`].
+/// sad girl hours if this fills up
+const CAPACITY: usize = 1024;
+
+/// the callback veilid calls.
+/// queues every event internally so we never block the veilid thread.
 pub struct UpdateDispatch {
     handlers: Arc<HandlerChain>,
+    updates: flume::Sender<VeilidUpdate>,
+    queue: flume::Receiver<VeilidUpdate>,
 }
 
 impl UpdateDispatch {
-    pub fn new(handlers: Arc<HandlerChain>) -> Self {
-        Self { handlers }
+    pub fn new(handlers: Arc<HandlerChain>) -> (Arc<Self>, UpdateCallback) {
+        let (updates, queue) = flume::bounded(CAPACITY);
+        let dispatch = Arc::new(Self {
+            handlers,
+            updates,
+            queue,
+        });
+        (
+            dispatch.clone(),
+            Arc::new(move |update| dispatch.enqueue(update)),
+        )
     }
 
-    pub fn update(&self, update: &VeilidUpdate) {
-        match &update {
-            VeilidUpdate::Log(log) => self.handlers.log(log),
-            VeilidUpdate::AppMessage(message) => self.handlers.app_message(message),
-            VeilidUpdate::AppCall(call) => self.handlers.app_call(call),
-            VeilidUpdate::Attachment(attachment) => self.handlers.state_attachment(attachment),
-            VeilidUpdate::Network(network) => self.handlers.state_network(network),
-            VeilidUpdate::Config(config) => self.handlers.state_config(config),
-            VeilidUpdate::RouteChange(change) => self.handlers.route_change(change),
-            VeilidUpdate::ValueChange(change) => self.handlers.value_change(change),
-            VeilidUpdate::Shutdown => self.handlers.shutdown(),
+    pub fn enqueue(&self, update: VeilidUpdate) {
+        if let Err(flume::TrySendError::Full(_)) = self.updates.try_send(update) {
+            tracing::warn!("update queue full, dropped an event");
         }
+    }
+
+    /// process one queued event.
+    /// returns false after a shutdown event is processed.
+    async fn drain(&self) -> bool {
+        let Ok(update) = self.queue.recv_async().await else {
+            return false;
+        };
+        let shutdown = matches!(update, VeilidUpdate::Shutdown);
+        self.handlers.dispatch(&update);
+        !shutdown
+    }
+
+    /// start the background task to drain the queue
+    pub fn spawn(self: &Arc<Self>, mut stop: StopToken) {
+        let dispatch = Arc::clone(self);
+        spawn_detached("update_dispatch", async move {
+            loop {
+                tokio::select! {
+                    biased;
+                    () = &mut stop => break,
+                    keep_going = dispatch.drain() => if !keep_going { break },
+                }
+            }
+        });
     }
 }
 

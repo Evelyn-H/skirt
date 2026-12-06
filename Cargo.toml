@@ -12,6 +12,7 @@ anyhow = "1"
 bytes = { version = "1", features = ["serde"] }
 clap = { version = "4", features = ["derive"] }
 data-encoding = "2"
+flume = "0.12"
 postcard = { version = "1.2", default-features = false, features = ["use-std"] }
 serde = { version = "1", features = ["derive"] }
 thiserror = "2"

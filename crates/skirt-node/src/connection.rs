@@ -6,7 +6,7 @@ use tokio::sync::watch;
 use veilid_core::tools::stop_token::StopSource;
 use veilid_core::{
     Crypto, CryptoKind, CryptoSystemGuard, RoutingContext, VeilidAPI, VeilidComponentGuard,
-    VeilidConfig, VeilidUpdate,
+    VeilidConfig,
 };
 
 use crate::network::{NetworkState, NetworkWatcher, watch_network_state};
@@ -49,8 +49,7 @@ impl Connection {
     pub async fn init(config: VeilidConfig) -> Result<Self, ConnectionError> {
         // set up the event handler chain
         let handlers = Arc::new(HandlerChain::new());
-        let dispatch = Arc::new(UpdateDispatch::new(Arc::clone(&handlers)));
-        let callback = Arc::new(move |update: VeilidUpdate| dispatch.update(&update));
+        let (dispatch, callback) = UpdateDispatch::new(Arc::clone(&handlers));
 
         // and start veilid
         let api = veilid_core::api_startup(callback, config)
@@ -68,6 +67,9 @@ impl Connection {
         );
         handlers.add(network);
         handlers.add(UpdateLogger);
+
+        // start the background task once the handlers are configured
+        dispatch.spawn(stop.token());
 
         //  and finally put it all together
         Ok(Self(Arc::new(Inner {
@@ -122,8 +124,10 @@ impl Connection {
 
     /// stops the node. every clone becomes unusable.
     pub async fn close(self) {
-        self.stop();
+        // shut veilid down first, so the drain task sees `Shutdown`
         self.0.api.clone().shutdown().await;
+        // and stop all pending background tasks we've got running
+        self.stop();
     }
 
     fn stop(&self) {
