@@ -6,11 +6,16 @@ edition.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+arc-swap.workspace = true
 bytes.workspace = true
 data-encoding.workspace = true
+flume.workspace = true
+num_enum.workspace = true
 postcard.workspace = true
+rand.workspace = true
 serde.workspace = true
 skirt-node.workspace = true
 thiserror.workspace = true
+tokio.workspace = true
 tracing.workspace = true
 veilid-core.workspace = true

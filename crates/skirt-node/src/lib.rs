@@ -12,6 +12,6 @@ pub mod connection;
 pub mod network;
 pub mod updates;
 
-pub use connection::{Connection, ConnectionError, with_crypto};
+pub use connection::{Node, NodeError, with_crypto};
 pub use network::{NetworkState, is_online};
 pub use updates::{HandlerChain, UpdateDispatch, UpdateHandler, UpdateLogger};

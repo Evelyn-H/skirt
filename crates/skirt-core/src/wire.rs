@@ -6,6 +6,7 @@
 //! versioning lives in the [`crate::codec`] envelope.
 
 use bytes::Bytes;
+use num_enum::TryFromPrimitive;
 use serde::{Deserialize, Serialize};
 
 /// `app_message` payload, either direction.
@@ -41,12 +42,20 @@ pub enum Reply {
 ///
 /// the wire carries a bare u16 so a newer server can add values.
 /// decode with [`RejectionReason::from_u16`], which maps anything unrecognised to `Unknown`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, TryFromPrimitive)]
 #[repr(u16)]
 pub enum RejectionReason {
     Unknown = 0,
     VersionMismatch = 1,
     Busy = 2,
+    /// the route blob in the request could not be imported
+    BadRoute = 3,
+    /// this session is not known to the server
+    NoSession = 4,
+    /// server isn't ready yet to receive connections
+    NotReady = 5,
+    /// invalid session encoding
+    InvalidSession = 6,
 }
 
 impl RejectionReason {
@@ -55,11 +64,7 @@ impl RejectionReason {
     }
 
     pub fn from_u16(value: u16) -> Self {
-        match value {
-            1 => Self::VersionMismatch,
-            2 => Self::Busy,
-            _ => Self::Unknown,
-        }
+        Self::try_from(value).unwrap_or(Self::Unknown)
     }
 }
 
@@ -133,7 +138,23 @@ mod tests {
             RejectionReason::from_u16(RejectionReason::Busy.as_u16()),
             RejectionReason::Busy
         );
-        assert_eq!(RejectionReason::from_u16(3), RejectionReason::Unknown);
+        assert_eq!(
+            RejectionReason::from_u16(RejectionReason::BadRoute.as_u16()),
+            RejectionReason::BadRoute
+        );
+        assert_eq!(
+            RejectionReason::from_u16(RejectionReason::NoSession.as_u16()),
+            RejectionReason::NoSession
+        );
+        assert_eq!(
+            RejectionReason::from_u16(RejectionReason::NotReady.as_u16()),
+            RejectionReason::NotReady
+        );
+        assert_eq!(
+            RejectionReason::from_u16(RejectionReason::InvalidSession.as_u16()),
+            RejectionReason::InvalidSession
+        );
+        assert_eq!(RejectionReason::from_u16(7), RejectionReason::Unknown);
         assert_eq!(
             RejectionReason::from_u16(u16::MAX),
             RejectionReason::Unknown

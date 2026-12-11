@@ -1,12 +1,12 @@
 //! veilid node management
 
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use tokio::sync::watch;
 use veilid_core::tools::stop_token::StopSource;
 use veilid_core::{
     Crypto, CryptoKind, CryptoSystemGuard, RoutingContext, VeilidAPI, VeilidComponentGuard,
-    VeilidConfig,
 };
 
 use crate::network::{NetworkState, NetworkWatcher, watch_network_state};
@@ -16,21 +16,21 @@ use crate::updates::{HandlerChain, UpdateDispatch, UpdateHandler, UpdateLogger};
 static API: OnceLock<VeilidAPI> = OnceLock::new();
 
 /// run a closure with access to the veilid cryptosystem
-/// this is a shortcut to avoid threading a [`Connection`] through everywhere
-/// tho if you do have access to a [`Connection`] at the callsite, using that is preferable
+/// this is a shortcut to avoid threading a [`Node`] through everywhere
+/// tho if you do have access to a [`Node`] at the callsite, using that is preferable
 pub fn with_crypto<T>(
     kind: CryptoKind,
     f: impl FnOnce(CryptoSystemGuard<'_>) -> T,
-) -> Result<T, ConnectionError> {
-    let api = API.get().ok_or(ConnectionError::Closed)?;
-    let crypto = api.crypto().map_err(|_| ConnectionError::Closed)?;
-    let system = crypto.get(kind).ok_or(ConnectionError::CryptoKind(kind))?;
+) -> Result<T, NodeError> {
+    let api = API.get().ok_or(NodeError::Closed)?;
+    let crypto = api.crypto().map_err(|_| NodeError::Closed)?;
+    let system = crypto.get(kind).ok_or(NodeError::CryptoKind(kind))?;
     Ok(f(system))
 }
 
 /// one running veilid node. cloneable: every clone shares the same node.
 #[derive(Clone)]
-pub struct Connection(Arc<Inner>);
+pub struct Node(Arc<Inner>);
 
 struct Inner {
     // declared first, so dropping the connection stops the tasks before the node.
@@ -40,21 +40,44 @@ struct Inner {
     state: watch::Receiver<NetworkState>,
 }
 
-impl Connection {
+impl Node {
     /// start a veilid node
     /// (without attaching it to the network so tests can run offline)
     ///
-    /// one node per process. calling this twice is unsupported and errors.
-    /// that includes after [`Connection::close`], which ends the node for good.
-    pub async fn init(config: VeilidConfig) -> Result<Self, ConnectionError> {
+    /// this should only ever be called once per process!
+    pub async fn new(namespace: &str) -> Result<Self, NodeError> {
         // set up the event handler chain
         let handlers = Arc::new(HandlerChain::new());
         let (dispatch, callback) = UpdateDispatch::new(Arc::clone(&handlers));
 
+        let data_dir = std::env::var_os("SKIRT_DATA")
+            .map_or_else(|| PathBuf::from(".skirt"), PathBuf::from)
+            .join(namespace);
+
+        // build our configuration
+        let config = veilid_core::VeilidConfig {
+            program_name: "skirt".into(),
+            namespace: namespace.into(),
+            protected_store: veilid_core::VeilidConfigProtectedStore {
+                // allow_insecure_fallback: true,
+                directory: data_dir.join("protected").to_string_lossy().to_string(),
+                ..Default::default()
+            },
+            block_store: veilid_core::VeilidConfigBlockStore {
+                directory: data_dir.join("block").to_string_lossy().to_string(),
+                ..Default::default()
+            },
+            table_store: veilid_core::VeilidConfigTableStore {
+                directory: data_dir.join("table").to_string_lossy().to_string(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+
         // and start veilid
         let api = veilid_core::api_startup(callback, config)
             .await
-            .map_err(|e| ConnectionError::Startup(e.to_string()))?;
+            .map_err(|e| NodeError::Startup(e.to_string()))?;
         let _ = API.set(api.clone());
 
         // initialise our network status monitoring
@@ -81,22 +104,22 @@ impl Connection {
     }
 
     /// kicks of the veilid network attachment.
-    /// use [`Connection::wait_for_network`] to wait for readiness.
-    pub async fn attach(&self) -> Result<(), ConnectionError> {
+    /// use [`Node::wait_for_network`] to wait for readiness.
+    pub async fn attach(&self) -> Result<(), NodeError> {
         self.0
             .api
             .attach()
             .await
-            .map_err(|e| ConnectionError::Attach(e.to_string()))
+            .map_err(|e| NodeError::Attach(e.to_string()))
     }
 
     /// waits until the node is attached and reachable online.
-    pub async fn wait_for_network(&self) -> Result<(), ConnectionError> {
+    pub async fn wait_for_network(&self) -> Result<(), NodeError> {
         self.network_state()
             .wait_for(|state| state.online)
             .await
             .map(|_| ())
-            .map_err(|_| ConnectionError::Closed)
+            .map_err(|_| NodeError::Closed)
     }
 
     /// adds a handler to the event dispatch chain.
@@ -115,16 +138,19 @@ impl Connection {
     }
 
     /// veilid routing context for doing network ops
-    pub fn routing_context(&self) -> Result<RoutingContext, ConnectionError> {
+    pub fn routing_context(&self) -> Result<RoutingContext, NodeError> {
+        // unordered where the transport allows it: the layer above (quic)
+        // handles ordering and retransmission, so don't pay for a second time
         self.0
             .api
             .routing_context()
-            .map_err(|_| ConnectionError::Closed)
+            .map(|context| context.with_sequencing(veilid_core::Sequencing::PreferUnordered))
+            .map_err(|_| NodeError::Closed)
     }
 
     /// veilid cryptosystem
-    pub fn crypto(&self) -> Result<VeilidComponentGuard<'_, Crypto>, ConnectionError> {
-        self.0.api.crypto().map_err(|_| ConnectionError::Closed)
+    pub fn crypto(&self) -> Result<VeilidComponentGuard<'_, Crypto>, NodeError> {
+        self.0.api.crypto().map_err(|_| NodeError::Closed)
     }
 
     /// stops the node. every clone becomes unusable.
@@ -142,7 +168,7 @@ impl Connection {
 
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
-pub enum ConnectionError {
+pub enum NodeError {
     #[error("veilid startup failed: {0}")]
     Startup(String),
     #[error("veilid attach failed: {0}")]

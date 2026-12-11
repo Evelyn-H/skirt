@@ -9,15 +9,18 @@ rust-version = "1.89"
 
 [workspace.dependencies]
 anyhow = "1"
+arc-swap = "1"
 bytes = { version = "1", features = ["serde"] }
 clap = { version = "4", features = ["derive"] }
 data-encoding = "2"
 flume = "0.12"
+num_enum = "0.7"
 postcard = { version = "1.2", default-features = false, features = ["use-std"] }
+rand = "0.9"
 serde = { version = "1", features = ["derive"] }
 skirt-node = { path = "crates/skirt-node", version = "0.1.0" }
 thiserror = "2"
-tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "sync", "time"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 veilid-core = "0.5.8"

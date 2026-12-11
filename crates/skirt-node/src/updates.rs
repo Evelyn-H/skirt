@@ -211,21 +211,23 @@ impl UpdateHandler for UpdateLogger {
             "veilid app call"
         );
     }
-    fn state_attachment(&self, attachment: &VeilidStateAttachment) {
-        tracing::debug!(attachment = ?attachment, "veilid attachment state");
-    }
-    fn state_network(&self, network: &VeilidStateNetwork) {
-        tracing::debug!(network = ?network, "veilid network state");
-    }
-    fn state_config(&self, config: &VeilidStateConfig) {
-        tracing::debug!(config = ?config, "veilid config state");
-    }
-    fn route_change(&self, change: &VeilidRouteChange) {
-        tracing::debug!(change = ?change, "veilid route change");
-    }
-    fn value_change(&self, change: &VeilidValueChange) {
-        tracing::debug!(change = ?change, "veilid value change");
-    }
+    // these are all quite noisy, so they're commented out
+    // but they're here if we need them for debugging at some point
+    // fn state_attachment(&self, attachment: &VeilidStateAttachment) {
+    //     tracing::debug!(attachment = ?attachment, "veilid attachment state");
+    // }
+    // fn state_network(&self, network: &VeilidStateNetwork) {
+    //     tracing::debug!(network = ?network, "veilid network state");
+    // }
+    // fn state_config(&self, config: &VeilidStateConfig) {
+    //     tracing::debug!(config = ?config, "veilid config state");
+    // }
+    // fn route_change(&self, change: &VeilidRouteChange) {
+    //     tracing::debug!(change = ?change, "veilid route change");
+    // }
+    // fn value_change(&self, change: &VeilidValueChange) {
+    //     tracing::debug!(change = ?change, "veilid value change");
+    // }
     fn shutdown(&self) {
         tracing::debug!("veilid shutdown");
     }
