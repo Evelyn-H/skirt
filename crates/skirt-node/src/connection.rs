@@ -109,6 +109,11 @@ impl Connection {
         self.0.state.clone()
     }
 
+    /// underlying veilid api, for anything that's not on the routing context
+    pub fn api(&self) -> &VeilidAPI {
+        &self.0.api
+    }
+
     /// veilid routing context for doing network ops
     pub fn routing_context(&self) -> Result<RoutingContext, ConnectionError> {
         self.0

@@ -4,8 +4,9 @@
 //! it knows nothing about skirt,
 //! so it stays usable from any program that wants the same shape.
 //!
-//! handlers run inline on veilid's own threads, so they must not block or await,
-//! add handlers, or close the node.
+//! any incoming updates are put into a channel to avoid stalling veilid's thread.
+//! handlers run in order on the dispatch task in a separate thread,
+//! handerls must not block, add handlers, or close the node.
 
 pub mod connection;
 pub mod network;

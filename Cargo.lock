@@ -2500,6 +2500,7 @@ dependencies = [
  "data-encoding",
  "postcard",
  "serde",
+ "skirt-node",
  "thiserror 2.0.21",
  "tracing",
  "veilid-core",

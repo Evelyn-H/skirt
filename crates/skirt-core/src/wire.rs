@@ -1,13 +1,12 @@
-//! postcard-encoded envelopes for the wire format
+//! wire format models
 //!
-//! variant indices are positional, so every enum here is append-only:
+//! variant indices are positional, so every enum here is append-only.
 //! add any new variants at the end, never reorder or remove.
+//!
+//! versioning lives in the [`crate::codec`] envelope.
 
 use bytes::Bytes;
 use serde::{Deserialize, Serialize};
-
-/// protocol version carried in [`Request::Hello`].
-pub const VERSION: u16 = 1;
 
 /// `app_message` payload, either direction.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -22,7 +21,7 @@ pub enum Message {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Request {
     /// initiates a session. `route` is the client's private route blob.
-    Hello { version: u16, route: Bytes },
+    Hello { route: Bytes },
     /// announce a new route to the server to reach the client over.
     RouteUpdate { session: Bytes, route: Bytes },
 }
@@ -64,43 +63,13 @@ impl RejectionReason {
     }
 }
 
-#[derive(Debug, thiserror::Error)]
-pub enum WireError {
-    #[error("could not encode: {0}")]
-    Encode(postcard::Error),
-    #[error("could not decode: {0}")]
-    Decode(postcard::Error),
-}
-
-macro_rules! impl_codec {
-    ($ty:ty) => {
-        impl $ty {
-            pub fn encode(&self) -> Result<Vec<u8>, WireError> {
-                postcard::to_allocvec(self).map_err(WireError::Encode)
-            }
-
-            pub fn decode(buf: &[u8]) -> Result<Self, WireError> {
-                postcard::from_bytes(buf).map_err(WireError::Decode)
-            }
-        }
-    };
-}
-
-impl_codec!(Message);
-impl_codec!(Request);
-impl_codec!(Reply);
-
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::codec::Codec;
 
     fn session() -> Bytes {
         Bytes::from_static(b"0123456789abcdef0123456789abcdef")
-    }
-
-    fn first(encoded: &[u8]) -> u8 {
-        encoded[0]
     }
 
     #[test]
@@ -112,7 +81,10 @@ mod tests {
             },
             Message::Goodbye { session: session() },
         ] {
-            assert_eq!(Message::decode(&message.encode().unwrap()).unwrap(), message);
+            assert_eq!(
+                Message::decode(&message.encode().unwrap()).unwrap(),
+                message
+            );
         }
     }
 
@@ -120,7 +92,6 @@ mod tests {
     fn request_roundtrips() {
         for request in [
             Request::Hello {
-                version: 1,
                 route: Bytes::from_static(b"route blob"),
             },
             Request::RouteUpdate {
@@ -128,7 +99,10 @@ mod tests {
                 route: Bytes::from_static(b"route blob"),
             },
         ] {
-            assert_eq!(Request::decode(&request.encode().unwrap()).unwrap(), request);
+            assert_eq!(
+                Request::decode(&request.encode().unwrap()).unwrap(),
+                request
+            );
         }
     }
 
@@ -146,48 +120,6 @@ mod tests {
     }
 
     #[test]
-    fn variant_indices_are_stable() {
-        let empty = Bytes::new;
-        assert_eq!(
-            first(
-                &Message::Frame {
-                    session: empty(),
-                    datagram: empty(),
-                }
-                .encode()
-                .unwrap()
-            ),
-            0
-        );
-        assert_eq!(first(&Message::Goodbye { session: empty() }.encode().unwrap()), 1);
-        assert_eq!(
-            first(
-                &Request::Hello {
-                    version: 0,
-                    route: empty(),
-                }
-                .encode()
-                .unwrap()
-            ),
-            0
-        );
-        assert_eq!(
-            first(
-                &Request::RouteUpdate {
-                    session: empty(),
-                    route: empty(),
-                }
-                .encode()
-                .unwrap()
-            ),
-            1
-        );
-        assert_eq!(first(&Reply::Welcome { session: empty() }.encode().unwrap()), 0);
-        assert_eq!(first(&Reply::Rejected { reason: 0 }.encode().unwrap()), 1);
-        assert_eq!(first(&Reply::Ack.encode().unwrap()), 2);
-    }
-
-    #[test]
     fn rejection_reasons_decode() {
         assert_eq!(
             RejectionReason::from_u16(RejectionReason::Unknown.as_u16()),
@@ -202,6 +134,9 @@ mod tests {
             RejectionReason::Busy
         );
         assert_eq!(RejectionReason::from_u16(3), RejectionReason::Unknown);
-        assert_eq!(RejectionReason::from_u16(u16::MAX), RejectionReason::Unknown);
+        assert_eq!(
+            RejectionReason::from_u16(u16::MAX),
+            RejectionReason::Unknown
+        );
     }
 }

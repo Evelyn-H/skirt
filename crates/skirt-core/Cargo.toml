@@ -10,6 +10,7 @@ bytes.workspace = true
 data-encoding.workspace = true
 postcard.workspace = true
 serde.workspace = true
+skirt-node.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 veilid-core.workspace = true
