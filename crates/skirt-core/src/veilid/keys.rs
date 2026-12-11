@@ -1,7 +1,7 @@
 //! key types and wrappers
 //!
 //! text form is `<base32-nopad>.<kind>`, lowercase, e.g. `roy52...fkba.vld0`.
-//! a bare `<base32-nopad>` is read as `DEFAULT_KIND`. this may change as new versions come out.
+//! a bare `<base32-nopad>` is read as [`CRYPTO_KIND`]. this may change as new versions come out.
 
 use std::fmt;
 use std::str::FromStr;
@@ -12,8 +12,9 @@ use serde::{Deserialize, Serialize};
 /// text encoding for the key body: base32, no padding, case-insensitive.
 const ENCODING: Encoding = data_encoding::BASE32_NOPAD_NOCASE;
 
-/// the default crypto kind when there is no `.<kind>` suffix.
-const DEFAULT_KIND: veilid_core::CryptoKind = veilid_core::CRYPTO_KIND_VLD0;
+/// the crypto kind skirt uses.
+/// also used as the default when there is no `.<kind>` suffix.
+pub const CRYPTO_KIND: veilid_core::CryptoKind = veilid_core::CRYPTO_KIND_VLD0;
 
 #[derive(Debug, thiserror::Error)]
 pub enum KeyError {
@@ -62,7 +63,7 @@ impl_key!(
     ///
     /// built without a default encryption key, since records are assume to be public.
     /// and this saves us from basically doubling the length of a skirt address.
-    RecordKey(veilid_core::RecordKey),
+    Address(veilid_core::RecordKey),
     |kind, bytes| veilid_core::RecordKey::from_opaque(
         veilid_core::OpaqueRecordKey::new(kind, veilid_core::BareOpaqueRecordKey::new(bytes)),
         None,
@@ -107,11 +108,11 @@ impl KeyPair {
 /// splits the base32 body from its `.<kind>` suffix.
 ///
 /// the suffix is canonical and always incldued by default,
-/// a missing one is filled with `DEFAULT_KIND` rather than rejected.
+/// a missing one is filled with [`CRYPTO_KIND`] rather than rejected.
 fn split(text: &str) -> Result<(&str, veilid_core::CryptoKind), KeyError> {
     match text.rsplit_once('.') {
         Some((body, kind)) => Ok((body, parse_kind(kind)?)),
-        None => Ok((text, DEFAULT_KIND)),
+        None => Ok((text, CRYPTO_KIND)),
     }
 }
 
@@ -162,7 +163,7 @@ macro_rules! impl_key_serde {
     };
 }
 
-impl_key_serde!(RecordKey, |key| key.0.opaque().ref_value().as_ref());
+impl_key_serde!(Address, |key| key.0.opaque().ref_value().as_ref());
 impl_key_serde!(PublicKey, |key| key.0.ref_value().as_ref());
 impl_key_serde!(SecretKey, |key| key.0.ref_value().as_ref());
 
@@ -176,7 +177,7 @@ macro_rules! impl_key_debug {
     };
 }
 
-impl_key_debug!(RecordKey);
+impl_key_debug!(Address);
 impl_key_debug!(PublicKey);
 
 // manual, so the secret is redacted.
@@ -194,8 +195,8 @@ mod tests {
     const SAMPLE: &str = "roy52bis5foovumoukjb6ekqo6zp5bnf73njkvi2o6c5wpnqfkba";
 
     #[test]
-    fn record_key_roundtrips() {
-        let key: RecordKey = SAMPLE.parse().unwrap();
+    fn address_roundtrips() {
+        let key: Address = SAMPLE.parse().unwrap();
         assert_eq!(key.to_string(), format!("{SAMPLE}.vld0"));
         assert_eq!(key, format!("{SAMPLE}.vld0").parse().unwrap());
         assert_eq!(key, format!("{SAMPLE}.VLD0").parse().unwrap());
@@ -204,7 +205,7 @@ mod tests {
     #[test]
     fn unknown_kind_is_an_error() {
         assert!(matches!(
-            format!("{SAMPLE}.oops").parse::<RecordKey>(),
+            format!("{SAMPLE}.oops").parse::<Address>(),
             Err(KeyError::Kind(_))
         ));
     }
@@ -226,10 +227,7 @@ mod tests {
     #[test]
     fn parsing_does_not_judge_length() {
         // size is per crypto kind and veilid's to enforce on use
-        assert_eq!(
-            "aaaa".parse::<RecordKey>().unwrap().to_string(),
-            "aaaa.vld0"
-        );
+        assert_eq!("aaaa".parse::<Address>().unwrap().to_string(), "aaaa.vld0");
     }
 
     #[test]
@@ -251,7 +249,7 @@ mod tests {
 
     #[test]
     fn hostname_components_are_valid() {
-        let key: RecordKey = SAMPLE.parse().unwrap();
+        let key: Address = SAMPLE.parse().unwrap();
         let hostname = format!("{key}.skirt");
         for label in hostname.split('.') {
             assert!(label.len() <= 63, "{label}");
