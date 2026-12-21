@@ -59,7 +59,7 @@ impl Node {
             program_name: "skirt".into(),
             namespace: namespace.into(),
             protected_store: veilid_core::VeilidConfigProtectedStore {
-                // allow_insecure_fallback: true,
+                allow_insecure_fallback: true,
                 directory: data_dir.join("protected").to_string_lossy().to_string(),
                 ..Default::default()
             },
@@ -144,7 +144,8 @@ impl Node {
         self.0
             .api
             .routing_context()
-            .map(|context| context.with_sequencing(veilid_core::Sequencing::PreferUnordered))
+            // .map(|context| context.with_sequencing(veilid_core::Sequencing::PreferUnordered))
+            .map(|context| context.with_sequencing(veilid_core::Sequencing::EnsureOrdered))
             .map_err(|_| NodeError::Closed)
     }
 

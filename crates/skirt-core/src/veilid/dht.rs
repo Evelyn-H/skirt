@@ -92,8 +92,7 @@ impl ServiceWriter {
             route.release(&self.node);
             return Err(e);
         }
-        // the old route already died in veilid, nothing left to release
-        let _dead = std::mem::replace(&mut self.route, route);
+        self.route = route;
         Ok(())
     }
 

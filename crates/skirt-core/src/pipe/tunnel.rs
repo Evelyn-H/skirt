@@ -3,6 +3,7 @@
 use std::net::SocketAddr;
 
 use tokio::net::{TcpListener, TcpStream};
+use veilid_core::tools::spawn_detached;
 
 use crate::session::{Client, ClientError};
 use crate::veilid::keys::Address;
@@ -30,7 +31,7 @@ pub async fn tunnel(
         tracing::debug!(?peer, "local connection");
         let client = client.clone();
         let service = service.clone();
-        veilid_core::tools::spawn::spawn_detached("tunnel_connection", async move {
+        spawn_detached("tunnel_connection", async move {
             if let Err(e) = serve_connection(client, service, stream).await {
                 tracing::warn!(error = %e, "tunnel connection failed");
             }

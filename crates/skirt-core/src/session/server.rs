@@ -5,16 +5,18 @@
 use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::{Arc, OnceLock, RwLock, Weak};
+use std::sync::{Arc, OnceLock, Weak};
 
 use arc_swap::ArcSwap;
 use bytes::Bytes;
 use skirt_node::{Node, UpdateHandler};
-use tokio::sync::Notify;
-use veilid_core::{RouteId, VeilidAppCall, VeilidAppMessage, VeilidRouteChange};
+use tokio::sync::{Notify, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use veilid_core::tools::spawn_detached;
+use veilid_core::{RouteId, VeilidAPIError, VeilidAppCall, VeilidAppMessage, VeilidRouteChange};
 
-use crate::codec::Codec;
-use crate::session::{FRAME_QUEUE_SIZE, SessionId, Stream};
+use crate::codec::{Codec, CodecError};
+use crate::session::{FRAME_QUEUE_SIZE, SessionError, SessionId, Stream};
+use crate::spawn_fallible;
 use crate::veilid::dht::ServiceWriter;
 use crate::veilid::error::Error as VeilidError;
 use crate::veilid::keys;
@@ -104,22 +106,22 @@ impl Server {
         let id = stream.id().clone();
         let fut = handler(stream.clone());
         let server = self.clone();
-        veilid_core::tools::spawn::spawn_detached("session", async move {
+        spawn_detached("session", async move {
             fut.await;
             stream.goodbye().await;
-            server.forget(&id);
+            server.forget(&id).await;
         });
     }
 
     /// clean up a session
-    fn forget(&self, id: &SessionId) {
-        let route = self.inner.sessions.close(id);
+    async fn forget(&self, id: &SessionId) {
+        let route = self.inner.sessions.close(id).await;
         if let Some(route) = route {
             route.release(&self.inner.node);
         }
     }
 
-    fn accept(&self, route: &Bytes) -> Reply {
+    async fn accept(&self, route: &Bytes) -> Reply {
         let client_route = match RemoteRoute::import(&self.inner.node, route) {
             Ok(route) => route,
             Err(e) => {
@@ -128,7 +130,7 @@ impl Server {
             }
         };
 
-        let accepted = self.inner.sessions.accept(client_route);
+        let accepted = self.inner.sessions.accept(client_route).await;
 
         match accepted {
             SessionAccepted::New {
@@ -153,7 +155,7 @@ impl Server {
         }
     }
 
-    fn update_route(&self, id: &SessionId, route: &Bytes) -> Reply {
+    async fn update_route(&self, id: &SessionId, route: &Bytes) -> Reply {
         let route = match RemoteRoute::import(&self.inner.node, route) {
             Ok(route) => route,
             Err(e) => {
@@ -161,7 +163,7 @@ impl Server {
                 return rejected(RejectionReason::BadRoute);
             }
         };
-        let rerouted = self.inner.sessions.reroute(id, route);
+        let rerouted = self.inner.sessions.reroute(id, route).await;
         match rerouted {
             Ok(()) => Reply::Ack,
             Err(route) => {
@@ -173,20 +175,20 @@ impl Server {
     }
 
     /// handle a single incoming request
-    fn handle(&self, request: Request) -> Reply {
+    async fn handle(&self, request: Request) -> Reply {
         match request {
             Request::Hello { route } => {
                 if self.inner.handler.get().is_none() {
                     // nothing accepts sessions yet
                     return rejected(RejectionReason::NotReady);
                 }
-                self.accept(&route)
+                self.accept(&route).await
             }
             Request::RouteUpdate { session, route } => {
                 let Ok(id) = SessionId::from_bytes(session) else {
                     return rejected(RejectionReason::InvalidSession);
                 };
-                self.update_route(&id, &route)
+                self.update_route(&id, &route).await
             }
         }
     }
@@ -235,19 +237,26 @@ impl UpdateHandler for Handler {
             return;
         };
 
-        let reply = match Request::decode(call.message()) {
-            Ok(request) => server.handle(request),
-            Err(crate::codec::CodecError::Version(_)) => rejected(RejectionReason::VersionMismatch),
-            Err(_) => return,
-        };
+        // just decode stuff and then throw the actual work into a task
+        let request = Request::decode(call.message());
         let id = call.id();
-        veilid_core::tools::spawn::spawn_detached("hello_reply", async move {
-            if let Ok(bytes) = reply.encode()
-                && let Err(e) = server.inner.node.api().app_call_reply(id, bytes).await
-            {
-                tracing::warn!(error = %e, "hello reply failed");
-            }
-        });
+
+        spawn_fallible(
+            "app_call_handler",
+            async move {
+                let reply = match request {
+                    Ok(request) => server.handle(request).await,
+                    Err(crate::codec::CodecError::Version(_)) => {
+                        rejected(RejectionReason::VersionMismatch)
+                    }
+                    Err(_) => rejected(RejectionReason::Unknown),
+                };
+                let bytes = reply.encode()?;
+                server.inner.node.api().app_call_reply(id, bytes).await?;
+                Ok(())
+            },
+            |e: ServerError| tracing::warn!(error = %e, "failed while handling incoming app_call"),
+        );
     }
 
     fn app_message(&self, message: &VeilidAppMessage) {
@@ -260,23 +269,27 @@ impl UpdateHandler for Handler {
             tracing::debug!("failed to decode incoming message");
             return;
         };
-        match message {
-            Message::Frame { session, datagram } => {
-                let Ok(id) = SessionId::from_bytes(session) else {
-                    return;
-                };
-                let delivered = server.inner.sessions.deliver(&id, datagram);
-                if !delivered {
-                    tracing::debug!("incoming frame for an unknown session");
+
+        spawn_fallible(
+            "app_message_handler",
+            async move {
+                match message {
+                    Message::Frame { session, datagram } => {
+                        let id = SessionId::from_bytes(session)?;
+                        let delivered = server.inner.sessions.deliver(&id, datagram).await;
+                        if !delivered {
+                            tracing::debug!("incoming frame for an unknown session");
+                        }
+                    }
+                    Message::Goodbye { session } => {
+                        let id = SessionId::from_bytes(session)?;
+                        server.forget(&id).await;
+                    }
                 }
-            }
-            Message::Goodbye { session } => {
-                let Ok(id) = SessionId::from_bytes(session) else {
-                    return;
-                };
-                server.forget(&id);
-            }
-        }
+                Ok(())
+            },
+            |e: ServerError| tracing::warn!(error = %e, "failed while handling incoming app_message"),
+        );
     }
 
     fn route_change(&self, change: &VeilidRouteChange) {
@@ -286,18 +299,22 @@ impl UpdateHandler for Handler {
         };
         // one of our service routes died: rotate it
         for route in &change.dead_routes {
+            tracing::info!(
+                route = ?route,
+                "route died, rotating"
+            );
             let server = server.clone();
             let route = route.clone();
-            veilid_core::tools::spawn::spawn_detached("service_route_rotate", async move {
+            spawn_detached("service_route_rotate", async move {
                 server.rotate(route).await;
             });
         }
-        // client routes dying leave their sessions in place
-        // the client will send a RouteUpdate with a fresh route once it notices
-        if !change.dead_remote_routes.is_empty() {
-            tracing::debug!(
-                routes = ?change.dead_remote_routes,
-                "client routes died, waiting for route update"
+
+        // a client route died, just log wait for a [`RouteUpdate`]
+        for route in &change.dead_remote_routes {
+            tracing::info!(
+                route = ?route,
+                "client route died, waiting for route update"
             );
         }
     }
@@ -350,19 +367,19 @@ impl SessionTable {
         }
     }
 
-    fn read(&self) -> std::sync::RwLockReadGuard<'_, SessionTableInner> {
-        self.inner.read().expect("session table poisoned")
+    async fn read(&self) -> RwLockReadGuard<'_, SessionTableInner> {
+        self.inner.read().await
     }
 
-    fn write(&self) -> std::sync::RwLockWriteGuard<'_, SessionTableInner> {
-        self.inner.write().expect("session table poisoned")
+    async fn write(&self) -> RwLockWriteGuard<'_, SessionTableInner> {
+        self.inner.write().await
     }
 
     /// registers a client route, minting a new random session id.
     ///
     /// idempotent, a second hello on the same route will return the existing session
-    fn accept(&self, client_route: RemoteRoute) -> SessionAccepted {
-        let mut inner = self.write();
+    async fn accept(&self, client_route: RemoteRoute) -> SessionAccepted {
+        let mut inner = self.write().await;
         if let Some(id) = inner.by_client_route.get(client_route.id()) {
             return SessionAccepted::Existing(id.clone());
         }
@@ -391,8 +408,8 @@ impl SessionTable {
     /// hands an inbound frame to whoever consumes the session.
     ///
     /// returns false if the session no longer exists
-    fn deliver(&self, id: &SessionId, datagram: Bytes) -> bool {
-        let inner = self.read();
+    async fn deliver(&self, id: &SessionId, datagram: Bytes) -> bool {
+        let inner = self.read().await;
         let Some(session) = inner.sessions.get(id) else {
             return false;
         };
@@ -402,8 +419,8 @@ impl SessionTable {
     /// swaps the route a session is reachable on.
     ///
     /// returns the route as error if the session is unknown, so it can be freed.
-    fn reroute(&self, id: &SessionId, route: RemoteRoute) -> Result<(), RemoteRoute> {
-        let mut inner = self.write();
+    async fn reroute(&self, id: &SessionId, route: RemoteRoute) -> Result<(), RemoteRoute> {
+        let mut inner = self.write().await;
         let Some(old_route) = inner
             .sessions
             .get(id)
@@ -421,16 +438,16 @@ impl SessionTable {
     }
 
     /// drops a session by id, returning its route so the caller can release it.
-    fn close(&self, id: &SessionId) -> Option<RemoteRoute> {
-        let mut inner = self.write();
+    async fn close(&self, id: &SessionId) -> Option<RemoteRoute> {
+        let mut inner = self.write().await;
         let session = inner.sessions.remove(id)?;
         inner.by_client_route.remove(session.client_route.id());
         Some(session.client_route)
     }
 
     #[cfg(test)]
-    fn len(&self) -> usize {
-        self.read().sessions.len()
+    async fn len(&self) -> usize {
+        self.read().await.sessions.len()
     }
 }
 
@@ -439,8 +456,18 @@ impl SessionTable {
 pub enum ServerError {
     #[error(transparent)]
     Veilid(#[from] VeilidError),
+    #[error(transparent)]
+    Codec(#[from] CodecError),
+    #[error(transparent)]
+    InvalidSession(#[from] SessionError),
     #[error("a session handler is already set")]
     AlreadyServing,
+}
+
+impl From<VeilidAPIError> for ServerError {
+    fn from(e: VeilidAPIError) -> Self {
+        Self::Veilid(e.into())
+    }
 }
 
 #[cfg(test)]
@@ -458,78 +485,82 @@ mod tests {
         SessionId::random()
     }
 
-    #[test]
-    fn accepts_a_new_session() {
+    #[tokio::test]
+    async fn accepts_a_new_session() {
         let sessions = SessionTable::new();
-        let accepted = sessions.accept(route(1));
+        let accepted = sessions.accept(route(1)).await;
         assert!(matches!(accepted, SessionAccepted::New { .. }));
-        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions.len().await, 1);
     }
 
-    #[test]
-    fn hello_is_idempotent_on_the_client_route() {
+    #[tokio::test]
+    async fn hello_is_idempotent_on_the_client_route() {
         let sessions = SessionTable::new();
-        let SessionAccepted::New { id: first, .. } = sessions.accept(route(1)) else {
+        let SessionAccepted::New { id: first, .. } = sessions.accept(route(1)).await else {
             panic!("expected a new session");
         };
-        let SessionAccepted::Existing(second) = sessions.accept(route(1)) else {
+        let SessionAccepted::Existing(second) = sessions.accept(route(1)).await else {
             panic!("expected the existing session");
         };
         assert_eq!(first, second);
-        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions.len().await, 1);
     }
 
-    #[test]
-    fn frames_reach_the_queue() {
+    #[tokio::test]
+    async fn frames_reach_the_queue() {
         let sessions = SessionTable::new();
-        let SessionAccepted::New { id, incoming, .. } = sessions.accept(route(1)) else {
+        let SessionAccepted::New { id, incoming, .. } = sessions.accept(route(1)).await else {
             panic!("expected a new session");
         };
-        assert!(sessions.deliver(&id, Bytes::from_static(b"frame")));
+        assert!(sessions.deliver(&id, Bytes::from_static(b"frame")).await);
         assert_eq!(incoming.try_recv().unwrap(), Bytes::from_static(b"frame"));
     }
 
-    #[test]
-    fn frames_for_an_unknown_session_are_refused() {
+    #[tokio::test]
+    async fn frames_for_an_unknown_session_are_refused() {
         let sessions = SessionTable::new();
-        assert!(!sessions.deliver(&unknown_id(), Bytes::from_static(b"frame")));
+        assert!(
+            !sessions
+                .deliver(&unknown_id(), Bytes::from_static(b"frame"))
+                .await
+        );
     }
 
-    #[test]
-    fn reroute_moves_the_lookup() {
+    #[tokio::test]
+    async fn reroute_moves_the_lookup() {
         let sessions = SessionTable::new();
-        let SessionAccepted::New { id, target, .. } = sessions.accept(route(1)) else {
+        let SessionAccepted::New { id, target, .. } = sessions.accept(route(1)).await else {
             panic!("expected a new session");
         };
         let new_route = route(2);
         let new_id = new_route.id().clone();
-        sessions.reroute(&id, new_route).unwrap();
+        sessions.reroute(&id, new_route).await.unwrap();
         assert_eq!(target.load_full().as_ref(), &new_id);
         // the old route no longer maps to this session
         assert!(matches!(
-            sessions.accept(route(1)),
+            sessions.accept(route(1)).await,
             SessionAccepted::New { .. }
         ));
     }
 
-    #[test]
-    fn reroute_of_an_unknown_session_hands_the_route_back() {
+    #[tokio::test]
+    async fn reroute_of_an_unknown_session_hands_the_route_back() {
         let sessions = SessionTable::new();
         let route = route(2);
         let expected_id = route.id().clone();
-        let returned = sessions.reroute(&unknown_id(), route).unwrap_err();
+        let returned = sessions.reroute(&unknown_id(), route).await.unwrap_err();
         assert_eq!(*returned.id(), expected_id);
     }
 
-    #[test]
-    fn closing_returns_the_route_and_is_idempotent() {
+    #[tokio::test]
+    async fn closing_returns_the_route_and_is_idempotent() {
         let sessions = SessionTable::new();
         let client_route = route(1);
         let client_route_id = client_route.id().clone();
-        let SessionAccepted::New { id, .. } = sessions.accept(client_route) else {
+        let SessionAccepted::New { id, .. } = sessions.accept(client_route).await else {
             panic!("expected a new session");
         };
-        assert_eq!(*sessions.close(&id).unwrap().id(), client_route_id);
-        assert!(sessions.close(&id).is_none());
+        assert_eq!(*sessions.close(&id).await.unwrap().id(), client_route_id);
+        assert!(sessions.close(&id).await.is_none());
     }
 }

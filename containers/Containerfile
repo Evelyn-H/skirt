@@ -1,0 +1,44 @@
+# builds the skirt binary into a minimal runtime image.
+# build: podman build -f containers/Containerfile -t skirt:base .
+#
+# build on bookworm to match the runtime stage's glibc (2.36): a binary built
+# against rust:1.89-slim (trixie, glibc 2.38) will not run on bookworm.
+# rust:1.89-bookworm already ships gcc/g++/make/libc6-dev/pkg-config/ca-certificates/curl,
+# so the build stage only adds what veilid-core 0.5.8 needs beyond that:
+#   perl          - openssl is vendored (openssl-src); its Configure script is perl
+#   libdbus-1-dev - keyring-manager -> dbus-secret-service -> libdbus-sys (system dbus)
+# not needed (verified against Cargo.lock): libssl-dev, libsqlite3-dev, cmake, clang/llvm.
+
+FROM docker.io/library/rust:1.89-bookworm AS build
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        perl libdbus-1-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /src
+COPY . .
+
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/src/target \
+    cargo build --release -p skirt \
+    && cp /src/target/release/skirt /usr/local/bin/skirt
+
+# runtime: only what veilid dynamically links against, plus certs.
+# libdbus-1-3 is the shared lib for keyring-manager's d-bus secret service.
+# openssl and sqlite are static/bundled, so no libssl3/libsqlite3-0 here.
+FROM debian:bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        ca-certificates libdbus-1-3 \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY --from=build /usr/local/bin/skirt /usr/local/bin/skirt
+
+# veilid node + record state, kept across restarts.
+ENV SKIRT_DATA=/var/lib/skirt
+VOLUME /var/lib/skirt
+
+# veilid listens on 5150 tcp+udp for node-to-node traffic. publish it when
+# running a node that must be reachable (serve), e.g.:
+#   podman run -p 5150:5150/tcp -p 5150:5150/udp ...
+ENTRYPOINT ["skirt"]
+CMD ["--help"]

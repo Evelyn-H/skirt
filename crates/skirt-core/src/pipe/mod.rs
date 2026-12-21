@@ -18,7 +18,7 @@ pub async fn copy(local: TcpStream, stream: &Stream) -> std::io::Result<()> {
     let local_to_remote = async {
         let mut buf = vec![0u8; READ_BUF];
         loop {
-            let n = read.read(&mut buf).await?;
+            let n: usize = read.read(&mut buf).await?;
             if n == 0 {
                 tracing::info!("local side sent eof");
                 return Ok(());

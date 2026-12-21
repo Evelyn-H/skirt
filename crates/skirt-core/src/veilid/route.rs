@@ -48,7 +48,7 @@ impl OwnedRoute {
                 Err(VeilidAPIError::NotInitialized) => return Err(NodeError::Closed.into()),
                 // and retry when veilid tells us to 😇
                 Err(VeilidAPIError::TryAgain { .. }) if attempts < ALLOC_ATTEMPTS => {
-                    tracing::warn!(attempt = attempts, "route allocation retrying");
+                    tracing::warn!(attempt = attempts, "retrying route allocation");
                     veilid_core::tools::sleep(
                         u32::try_from(ALLOC_BACKOFF.as_millis()).expect("invalid backoff time"),
                     )

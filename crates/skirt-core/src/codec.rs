@@ -16,7 +16,7 @@ pub enum CodecError {
     Encode(postcard::Error),
     #[error("could not decode: {0}")]
     Decode(postcard::Error),
-    #[error("payload is empty")]
+    #[error("missing version byte. message was empty.")]
     Empty,
     #[error("unsupported payload version: {0}")]
     Version(u8),
