@@ -3,21 +3,29 @@ use std::net::SocketAddr;
 use clap::{Args, Parser, Subcommand};
 
 #[derive(Debug, Parser)]
-#[command(name = "skirt", version, about = "a socks5 proxy and tunnel over veilid")]
+#[command(
+    name = "skirt",
+    version,
+    about = "a socks5 proxy and tunnel over veilid"
+)]
 pub struct Cli {
+    /// verbose logging: -v is info, -vv is debug
+    #[arg(short = 'v', long = "verbose", action = clap::ArgAction::Count, global = true)]
+    pub verbose: u8,
+
     #[command(subcommand)]
     pub command: Command,
 }
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
-    /// forward a local port to a single remote service.
+    /// proxy a single remote service to a local socket.
     Tunnel(TunnelArgs),
-    /// run a socks5 proxy. `<record key>.skirt` dns lookups will be forwarded to remote skirt services.
+    /// run a socks5 proxy. `<address>.skirt` dns lookups will be forwarded to remote skirt services.
     Proxy(ProxyArgs),
     /// expose local services over skirt.
     Serve(ServeArgs),
-    /// manage services saved in services.toml.
+    /// manage local service configuration
     Service(ServiceArgs),
 }
 
@@ -39,7 +47,9 @@ pub struct ProxyArgs {
 }
 
 #[derive(Debug, Args)]
-#[command(after_help = "the record key is a bearer capability: anyone who has it can reach the service. there is no authentication in this version.")]
+#[command(
+    after_help = "the record key is a bearer capability: anyone who has it can reach the service."
+)]
 pub struct ServeArgs {
     /// service to run, by name from services.toml. defaults to all of them.
     #[arg(long, value_name = "NAME")]

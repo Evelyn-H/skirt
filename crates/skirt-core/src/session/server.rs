@@ -5,28 +5,45 @@
 use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::{Arc, OnceLock, Weak};
+use std::sync::{Arc, Weak};
 
 use arc_swap::ArcSwap;
 use bytes::Bytes;
 use skirt_node::{Node, UpdateHandler};
 use tokio::sync::{Notify, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use veilid_core::tools::parking_lot::Mutex;
 use veilid_core::tools::spawn_detached;
 use veilid_core::{RouteId, VeilidAPIError, VeilidAppCall, VeilidAppMessage, VeilidRouteChange};
 
 use crate::codec::{Codec, CodecError};
+use crate::config::ServiceConfig;
 use crate::session::{FRAME_QUEUE_SIZE, SessionError, SessionId, Stream};
 use crate::spawn_fallible;
 use crate::veilid::dht::ServiceWriter;
 use crate::veilid::error::Error as VeilidError;
-use crate::veilid::keys;
-use crate::veilid::route::RemoteRoute;
 use crate::wire::{Message, RejectionReason, Reply, Request};
 
-/// the per-session handler a [`Server`] runs for each accepted session.
-type SessionHandler = Box<dyn Fn(Stream) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
+/// the per-session handler, spawned for each accepted session.
+type ServiceHandler = Arc<dyn Fn(Stream) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
 
-/// every service in the process, plus every live session.
+/// wraps a `Fn(Stream) -> Fut` handler into the stored [`ServiceHandler`] form.
+fn wrap_handler<F, Fut, E>(handler: F) -> ServiceHandler
+where
+    F: Fn(Stream) -> Fut + Send + Sync + 'static,
+    Fut: Future<Output = Result<(), E>> + Send + 'static,
+    E: std::fmt::Display,
+{
+    Arc::new(move |stream| {
+        let fut = handler(stream);
+        Box::pin(async move {
+            if let Err(e) = fut.await {
+                tracing::warn!(error = %e, "error in service handler");
+            }
+        })
+    })
+}
+
+/// skirt server
 #[derive(Clone)]
 pub struct Server {
     inner: Arc<Inner>,
@@ -34,12 +51,25 @@ pub struct Server {
 
 struct Inner {
     node: Node,
-    services: tokio::sync::Mutex<Vec<ServiceWriter>>,
+    /// registered but not yet started services
+    pending: Mutex<Vec<PendingService>>,
+    /// running services
+    services: RwLock<Vec<RunningService>>,
+    // live sessions
     sessions: SessionTable,
-    /// the handler for accepted sessions, set once by [`Server::serve`].
-    handler: OnceLock<SessionHandler>,
-    /// signaled when veilid shuts down.
+    /// veilid shutdown signal
     shutdown: Notify,
+}
+
+struct PendingService {
+    config: Option<ServiceConfig>,
+    handler: ServiceHandler,
+}
+
+struct RunningService {
+    config: Option<ServiceConfig>,
+    writer: Arc<ServiceWriter>,
+    handler: ServiceHandler,
 }
 
 impl Server {
@@ -47,9 +77,9 @@ impl Server {
         let server = Self {
             inner: Arc::new(Inner {
                 node,
-                services: tokio::sync::Mutex::new(Vec::new()),
+                pending: Mutex::new(Vec::new()),
+                services: RwLock::new(Vec::new()),
                 sessions: SessionTable::new(),
-                handler: OnceLock::new(),
                 shutdown: Notify::new(),
             }),
         };
@@ -60,49 +90,45 @@ impl Server {
         server
     }
 
-    /// starts serving a service.
-    pub async fn create_service(&self) -> Result<keys::Address, ServerError> {
-        let writer = ServiceWriter::create(&self.inner.node).await?;
-        let address = writer.address().clone();
-        self.inner.services.lock().await.push(writer);
-        Ok(address)
-    }
-
-    // TODO:
-    // pub fn load_service(self: &Arc<Self>, config: ServiceConfig) {
-    // }
-
-    /// runs `handler` for every accepted session.
-    /// each session gets its own task, when it returns, the session is closed.
-    pub async fn serve<F, Fut, E>(&self, handler: F) -> Result<(), ServerError>
+    /// registers a service to be started by [`Server::serve`].
+    ///
+    /// pass `config: None` to create a new ephemeral service,
+    /// or `Some(config)` to load an existing service record
+    pub fn register_service<F, Fut, E>(&self, handler: F, config: Option<ServiceConfig>)
     where
         F: Fn(Stream) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<(), E>> + Send + 'static,
         E: std::fmt::Display,
     {
-        let wrapped: SessionHandler = Box::new(move |stream| {
-            let fut = handler(stream);
-            Box::pin(async move {
-                if let Err(e) = fut.await {
-                    tracing::warn!(error = %e, "session handler failed");
-                }
-            })
+        self.inner.pending.lock().push(PendingService {
+            config,
+            handler: wrap_handler(handler),
         });
-        self.inner
-            .handler
-            .set(wrapped)
-            .map_err(|_| ServerError::AlreadyServing)?;
+    }
 
+    /// starts all registered services until veilid shutdown.
+    pub async fn serve(&self) -> Result<(), ServerError> {
+        let pending = std::mem::take(&mut *self.inner.pending.lock());
+        // start all services
+        for service in pending {
+            let writer = match &service.config {
+                Some(config) => ServiceWriter::open(&self.inner.node, config).await?,
+                None => ServiceWriter::create(&self.inner.node).await?,
+            };
+            println!("serving at address: {}", writer.address());
+            self.inner.services.write().await.push(RunningService {
+                config: service.config,
+                writer: Arc::new(writer),
+                handler: service.handler,
+            });
+        }
+        // and then wait for shutdown
         self.inner.shutdown.notified().await;
         Ok(())
     }
 
-    /// spawns the handler task for a new session.
-    fn spawn_session(&self, stream: Stream) {
-        let Some(handler) = self.inner.handler.get() else {
-            tracing::warn!("tried to spawn a server session without handler");
-            return;
-        };
+    /// spawns a new handler task for a session and cleans up when it's done.
+    fn spawn_session(&self, stream: Stream, handler: &ServiceHandler) {
         let id = stream.id().clone();
         let fut = handler(stream.clone());
         let server = self.clone();
@@ -115,17 +141,27 @@ impl Server {
 
     /// clean up a session
     async fn forget(&self, id: &SessionId) {
-        let route = self.inner.sessions.close(id).await;
-        if let Some(route) = route {
-            route.release(&self.inner.node);
-        }
+        self.inner.sessions.close(id).await;
     }
 
-    async fn accept(&self, route: &Bytes) -> Reply {
-        let client_route = match RemoteRoute::import(&self.inner.node, route) {
+    async fn accept(&self, service_route: &RouteId, route: &Bytes) -> Reply {
+        // figure out which server this request is for based on the route it was sent over
+        let handler = {
+            let services = self.inner.services.read().await;
+            services
+                .iter()
+                .find(|s| s.writer.route_id() == *service_route)
+                .map(|s| s.handler.clone())
+        };
+        let Some(handler) = handler else {
+            tracing::debug!(route = %service_route, "received hello for an unknown service route");
+            return rejected(RejectionReason::NotReady);
+        };
+
+        let client_route = match self.inner.node.import_route(route) {
             Ok(route) => route,
             Err(e) => {
-                tracing::debug!(error = %e, "hello: bad client route");
+                tracing::debug!(error = %e, "bad client route in hello");
                 return rejected(RejectionReason::BadRoute);
             }
         };
@@ -138,13 +174,11 @@ impl Server {
                 target,
                 incoming,
             } => {
-                // spawn the handler for any new sessions
-                self.spawn_session(Stream::new(
-                    self.inner.node.clone(),
-                    id.clone(),
-                    target,
-                    incoming,
-                ));
+                // spawn a new session handler for new sessions only
+                self.spawn_session(
+                    Stream::new(self.inner.node.clone(), id.clone(), target, incoming),
+                    &handler,
+                );
                 Reply::Welcome {
                     session: id.as_bytes().clone(),
                 }
@@ -155,34 +189,31 @@ impl Server {
         }
     }
 
+    /// imports a new client route for a given session
     async fn update_route(&self, id: &SessionId, route: &Bytes) -> Reply {
-        let route = match RemoteRoute::import(&self.inner.node, route) {
+        // import the route
+        let route = match self.inner.node.import_route(route) {
             Ok(route) => route,
             Err(e) => {
                 tracing::debug!(error = %e, "route update: bad client route");
                 return rejected(RejectionReason::BadRoute);
             }
         };
-        let rerouted = self.inner.sessions.reroute(id, route).await;
-        match rerouted {
+        // swap the route in the session table
+        match self.inner.sessions.reroute(id, route).await {
             Ok(()) => Reply::Ack,
-            Err(route) => {
-                // unknown session: the import would just sit in the cache
-                route.release(&self.inner.node);
-                rejected(RejectionReason::NoSession)
-            }
+            Err(()) => rejected(RejectionReason::NoSession),
         }
     }
 
     /// handle a single incoming request
-    async fn handle(&self, request: Request) -> Reply {
+    async fn handle(&self, request: Request, service_route: Option<RouteId>) -> Reply {
         match request {
             Request::Hello { route } => {
-                if self.inner.handler.get().is_none() {
-                    // nothing accepts sessions yet
+                let Some(service_route) = service_route else {
                     return rejected(RejectionReason::NotReady);
-                }
-                self.accept(&route).await
+                };
+                self.accept(&service_route, &route).await
             }
             Request::RouteUpdate { session, route } => {
                 let Ok(id) = SessionId::from_bytes(session) else {
@@ -193,16 +224,21 @@ impl Server {
         }
     }
 
-    /// allocate and publish a new route for a given dead route
+    /// allocate and publish a new route to replace an old (dead) one
     async fn rotate(&self, old: RouteId) {
-        // held across the network ops so concurrent rotations cannot interleave.
-        // nothing on the frame path touches services so things shouldn't come to a screeching halt because we hold hold this lock
-        let mut services = self.inner.services.lock().await;
-        let Some(writer) = services.iter_mut().find(|w| *w.route_id() == old) else {
+        // scoped lock to avoid holding it acrtoss the slow route rotation call
+        let writer = {
+            let services = self.inner.services.read().await;
+            services
+                .iter()
+                .find(|s| s.writer.route_id() == old)
+                .map(|s| Arc::clone(&s.writer))
+        };
+        let Some(writer) = writer else {
             tracing::warn!(route = %old, "tried to rotate nonexistent route");
             return;
         };
-
+        // and then actually rotate
         match writer.rotate().await {
             Ok(()) => tracing::info!(old = %old, new = %writer.route_id(), "service route rotated"),
             Err(e) => {
@@ -240,12 +276,13 @@ impl UpdateHandler for Handler {
         // just decode stuff and then throw the actual work into a task
         let request = Request::decode(call.message());
         let id = call.id();
+        let route_id = call.route_id().cloned();
 
         spawn_fallible(
             "app_call_handler",
             async move {
                 let reply = match request {
-                    Ok(request) => server.handle(request).await,
+                    Ok(request) => server.handle(request, route_id).await,
                     Err(crate::codec::CodecError::Version(_)) => {
                         rejected(RejectionReason::VersionMismatch)
                     }
@@ -255,7 +292,7 @@ impl UpdateHandler for Handler {
                 server.inner.node.api().app_call_reply(id, bytes).await?;
                 Ok(())
             },
-            |e: ServerError| tracing::warn!(error = %e, "failed while handling incoming app_call"),
+            |e: ServerError| tracing::warn!(error = %e, "error handling incoming app_call"),
         );
     }
 
@@ -288,7 +325,7 @@ impl UpdateHandler for Handler {
                 }
                 Ok(())
             },
-            |e: ServerError| tracing::warn!(error = %e, "failed while handling incoming app_message"),
+            |e: ServerError| tracing::warn!(error = %e, "error handling incoming app_message"),
         );
     }
 
@@ -301,7 +338,7 @@ impl UpdateHandler for Handler {
         for route in &change.dead_routes {
             tracing::info!(
                 route = ?route,
-                "route died, rotating"
+                "route died, rotating..."
             );
             let server = server.clone();
             let route = route.clone();
@@ -314,7 +351,7 @@ impl UpdateHandler for Handler {
         for route in &change.dead_remote_routes {
             tracing::info!(
                 route = ?route,
-                "client route died, waiting for route update"
+                "client route died, waiting to receive route update..."
             );
         }
     }
@@ -326,18 +363,16 @@ impl UpdateHandler for Handler {
     }
 }
 
-/// one client's session, as the server sees it.
+/// a single cleint's session
 struct ServerSession {
-    /// the client's route, released when the session closes.
-    client_route: RemoteRoute,
-    /// where to send frames. swapped on a route update.
+    /// swappable destination route.
     target: Arc<ArcSwap<RouteId>>,
     /// incoming frames for this session.
     incoming: flume::Sender<Bytes>,
 }
 
 enum SessionAccepted {
-    /// a new session, with the queue that will carry its frames.
+    /// a new session, with the plubming it needs.
     New {
         id: SessionId,
         target: Arc<ArcSwap<RouteId>>,
@@ -347,10 +382,8 @@ enum SessionAccepted {
     Existing(SessionId),
 }
 
-/// the server's session table.
-///
-/// everything wrapped in an rwlock to make sure we have atomic writes for both maps
 struct SessionTable {
+    // everything wrapped in an rwlock to make sure we have atomic writes for both maps together
     inner: RwLock<SessionTableInner>,
 }
 
@@ -375,38 +408,36 @@ impl SessionTable {
         self.inner.write().await
     }
 
-    /// registers a client route, minting a new random session id.
-    ///
+    /// registers a new client route, minting a new random session id.
     /// idempotent, a second hello on the same route will return the existing session
-    async fn accept(&self, client_route: RemoteRoute) -> SessionAccepted {
+    async fn accept(&self, client_route: RouteId) -> SessionAccepted {
+        // how the write lock for the duration of this function
         let mut inner = self.write().await;
-        if let Some(id) = inner.by_client_route.get(client_route.id()) {
+        if let Some(id) = inner.by_client_route.get(&client_route) {
             return SessionAccepted::Existing(id.clone());
         }
 
-        let id = SessionId::random();
-        let target = Arc::new(ArcSwap::from_pointee(client_route.id().clone()));
+        let session_id = SessionId::random();
+        let target = Arc::new(ArcSwap::from_pointee(client_route.clone()));
         let (incoming, frames) = flume::bounded(FRAME_QUEUE_SIZE);
         inner
             .by_client_route
-            .insert(client_route.id().clone(), id.clone());
+            .insert(client_route, session_id.clone());
         inner.sessions.insert(
-            id.clone(),
+            session_id.clone(),
             ServerSession {
-                client_route,
                 target: Arc::clone(&target),
                 incoming,
             },
         );
         SessionAccepted::New {
-            id,
+            id: session_id,
             target,
             incoming: frames,
         }
     }
 
-    /// hands an inbound frame to whoever consumes the session.
-    ///
+    /// delivers inbound frame to the given session.
     /// returns false if the session no longer exists
     async fn deliver(&self, id: &SessionId, datagram: Bytes) -> bool {
         let inner = self.read().await;
@@ -416,33 +447,31 @@ impl SessionTable {
         session.incoming.try_send(datagram).is_ok()
     }
 
-    /// swaps the route a session is reachable on.
-    ///
-    /// returns the route as error if the session is unknown, so it can be freed.
-    async fn reroute(&self, id: &SessionId, route: RemoteRoute) -> Result<(), RemoteRoute> {
+    /// replaces the remote route for a session
+    async fn reroute(&self, id: &SessionId, route: RouteId) -> Result<(), ()> {
         let mut inner = self.write().await;
         let Some(old_route) = inner
             .sessions
             .get(id)
-            .map(|session| session.client_route.id().clone())
+            .map(|session| session.target.load_full().as_ref().clone())
         else {
-            return Err(route);
+            return Err(());
         };
         inner.by_client_route.remove(&old_route);
-        inner.by_client_route.insert(route.id().clone(), id.clone());
+        inner.by_client_route.insert(route.clone(), id.clone());
         let session = inner.sessions.get_mut(id).expect("checked above");
-        session.target.store(Arc::new(route.id().clone()));
-        // the superseded route is left to the imported route cache
-        let _old = std::mem::replace(&mut session.client_route, route);
+        session.target.store(Arc::new(route));
         Ok(())
     }
 
-    /// drops a session by id, returning its route so the caller can release it.
-    async fn close(&self, id: &SessionId) -> Option<RemoteRoute> {
+    /// closes a session by id
+    async fn close(&self, id: &SessionId) {
         let mut inner = self.write().await;
-        let session = inner.sessions.remove(id)?;
-        inner.by_client_route.remove(session.client_route.id());
-        Some(session.client_route)
+        if let Some(session) = inner.sessions.remove(id) {
+            inner
+                .by_client_route
+                .remove(session.target.load_full().as_ref());
+        }
     }
 
     #[cfg(test)]
@@ -460,8 +489,6 @@ pub enum ServerError {
     Codec(#[from] CodecError),
     #[error(transparent)]
     InvalidSession(#[from] SessionError),
-    #[error("a session handler is already set")]
-    AlreadyServing,
 }
 
 impl From<VeilidAPIError> for ServerError {
@@ -473,12 +500,13 @@ impl From<VeilidAPIError> for ServerError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::veilid::keys;
 
-    fn route(n: u8) -> RemoteRoute {
-        RemoteRoute::test_route(RouteId::new(
+    fn route(n: u8) -> RouteId {
+        RouteId::new(
             keys::CRYPTO_KIND,
             veilid_core::BareRouteId::new(&[n; veilid_core::VLD0_HASH_DIGEST_LENGTH]),
-        ))
+        )
     }
 
     fn unknown_id() -> SessionId {
@@ -494,7 +522,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn hello_is_idempotent_on_the_client_route() {
+    async fn hello_is_idempotent() {
         let sessions = SessionTable::new();
         let SessionAccepted::New { id: first, .. } = sessions.accept(route(1)).await else {
             panic!("expected a new session");
@@ -527,40 +555,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn reroute_moves_the_lookup() {
+    async fn reroute_replaces_route() {
         let sessions = SessionTable::new();
         let SessionAccepted::New { id, target, .. } = sessions.accept(route(1)).await else {
             panic!("expected a new session");
         };
         let new_route = route(2);
-        let new_id = new_route.id().clone();
-        sessions.reroute(&id, new_route).await.unwrap();
-        assert_eq!(target.load_full().as_ref(), &new_id);
+        sessions.reroute(&id, new_route.clone()).await.unwrap();
+        assert_eq!(target.load_full().as_ref(), &new_route);
         // the old route no longer maps to this session
         assert!(matches!(
             sessions.accept(route(1)).await,
             SessionAccepted::New { .. }
         ));
-    }
-
-    #[tokio::test]
-    async fn reroute_of_an_unknown_session_hands_the_route_back() {
-        let sessions = SessionTable::new();
-        let route = route(2);
-        let expected_id = route.id().clone();
-        let returned = sessions.reroute(&unknown_id(), route).await.unwrap_err();
-        assert_eq!(*returned.id(), expected_id);
-    }
-
-    #[tokio::test]
-    async fn closing_returns_the_route_and_is_idempotent() {
-        let sessions = SessionTable::new();
-        let client_route = route(1);
-        let client_route_id = client_route.id().clone();
-        let SessionAccepted::New { id, .. } = sessions.accept(client_route).await else {
-            panic!("expected a new session");
-        };
-        assert_eq!(*sessions.close(&id).await.unwrap().id(), client_route_id);
-        assert!(sessions.close(&id).await.is_none());
     }
 }

@@ -1,6 +1,7 @@
 /.nobs
 /target
 /.vscode
-PLAN.md
 /.skirt
 *.test
+PLAN.md
+FIXES.md

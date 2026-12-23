@@ -154,6 +154,15 @@ impl Node {
         self.0.api.crypto().map_err(|_| NodeError::Closed)
     }
 
+    /// imports a published private route blob, returning its route id.
+    /// (local, no network round-trip)
+    pub fn import_route(&self, blob: &[u8]) -> Result<veilid_core::RouteId, NodeError> {
+        self.0
+            .api
+            .import_remote_private_route(blob.to_vec())
+            .map_err(NodeError::RouteImport)
+    }
+
     /// stops the node. every clone becomes unusable.
     pub async fn close(self) {
         // shut veilid down first, so the drain task sees `Shutdown`
@@ -178,4 +187,6 @@ pub enum NodeError {
     Closed,
     #[error("unsupported crypto kind: {0}")]
     CryptoKind(CryptoKind),
+    #[error("could not import route: {0}")]
+    RouteImport(veilid_core::VeilidAPIError),
 }

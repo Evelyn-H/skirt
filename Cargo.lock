@@ -2546,7 +2546,6 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
- "veilid-core",
 ]
 
 [[package]]

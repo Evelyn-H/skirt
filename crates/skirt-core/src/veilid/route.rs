@@ -1,7 +1,6 @@
 //! private route handling
 //!
-//! a veilid private route is one-way.
-//! it is a path *to* whoever allocated it, so both directions of a session need one.
+//! a veilid private route is one-way. it's a route *to* whoever allocated it.
 
 use std::time::Duration;
 
@@ -10,22 +9,28 @@ use veilid_core::{RouteId, VeilidAPIError};
 
 use crate::veilid::error::Error;
 
-/// retry attemps on allocation failure before giving up.
-const ALLOC_ATTEMPTS: u32 = 5;
-
+/// total allocation before giving up.
+const ALLOC_ATTEMPTS: u32 = 3;
 /// backoff between allocation attempts.
 const ALLOC_BACKOFF: Duration = Duration::from_millis(500);
 
-/// a route we allocated.
-/// i.e. one that other nodes can use to connect to us
-#[derive(Debug)]
+/// a route other nodes can use to connect to us
 pub struct OwnedRoute {
+    node: Node,
     route: Route,
 }
 
+impl std::fmt::Debug for OwnedRoute {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OwnedRoute")
+            .field("route", &self.route)
+            .finish_non_exhaustive()
+    }
+}
+
 impl OwnedRoute {
-    /// allocates a route, retrying on failure
-    /// this can take a hot second sometimes, even on the happy path.
+    /// allocates a new route, retrying on failure
+    /// (this can take a hot second sometimes, even on the happy path)
     pub async fn alloc(node: &Node) -> Result<Self, Error> {
         let api = node.api();
         let mut attempts = 0;
@@ -38,9 +43,10 @@ impl OwnedRoute {
                     tracing::info!(
                         route = %route.route_id,
                         elapsed_ms = started.elapsed().as_millis(),
-                        "route allocated"
+                        "new private route allocated"
                     );
                     return Ok(Self {
+                        node: node.clone(),
                         route: Route::new(route.route_id, route.blob),
                     });
                 }
@@ -54,7 +60,7 @@ impl OwnedRoute {
                     )
                     .await;
                 }
-                // no more retries, give up
+                // alas...
                 Err(error) => return Err(Error::Allocation { attempts, error }),
             }
         }
@@ -64,65 +70,19 @@ impl OwnedRoute {
         self.route.id()
     }
 
-    /// the publishable blob.
-    /// this is what another node needs to connect to this route
+    /// the publishable blob
+    /// this is what another node needs to connect to us
     pub fn blob(&self) -> &[u8] {
         self.route.blob()
     }
 
-    pub fn release(self, node: &Node) {
-        self.route.release(node);
+    /// frees the route. (local, no network round-trip)
+    pub fn release(self) {
+        self.route.release(&self.node);
     }
 }
 
-/// a route someone else allocated.
-/// i.e. one that we use to connect to another node
-#[derive(Debug)]
-pub struct RemoteRoute {
-    route: Route,
-}
-
-impl RemoteRoute {
-    /// imports a published blob. local, no network round-trip.
-    pub fn import(node: &Node, blob: &[u8]) -> Result<Self, Error> {
-        let id = node.api().import_remote_private_route(blob.to_vec())?;
-        tracing::debug!(route = %id, "route imported");
-        Ok(Self {
-            route: Route::new(id, blob.to_vec()),
-        })
-    }
-
-    pub fn id(&self) -> &RouteId {
-        self.route.id()
-    }
-
-    /// re-imports the stored blob,
-    /// for when the veilid route cache entry expired but the route is still live.
-    /// consumes the route so a stale id cannot be used by accident.
-    pub fn reimport(self, node: &Node) -> Result<Self, Error> {
-        let id = node
-            .api()
-            .import_remote_private_route(self.route.blob().to_vec())?;
-        tracing::info!(route = %id, "route re-imported");
-        Ok(Self {
-            route: Route::new(id, self.route.into_blob()),
-        })
-    }
-
-    pub fn release(self, node: &Node) {
-        self.route.release(node);
-    }
-
-    /// a route for tests, without a veilid node to import through.
-    #[cfg(test)]
-    pub(crate) fn test_route(id: RouteId) -> Self {
-        Self {
-            route: Route::new(id, Vec::new()),
-        }
-    }
-}
-
-/// shared route plumbing
+/// shared route wrapper
 #[derive(Debug)]
 struct Route {
     id: RouteId,
@@ -142,11 +102,7 @@ impl Route {
         &self.blob
     }
 
-    fn into_blob(self) -> Vec<u8> {
-        self.blob
-    }
-
-    /// frees the route. local, no network round-trip.
+    /// frees the route. (local, no network round-trip)
     fn release(&self, node: &Node) {
         match node.api().release_private_route(self.id.clone()) {
             Ok(()) => tracing::info!(route = %self.id, "route released"),

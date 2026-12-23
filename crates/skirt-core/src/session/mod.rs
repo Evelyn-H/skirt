@@ -1,9 +1,3 @@
-//! session layer
-//!
-//! a veilid private route is one-way, so a session needs a route each way.
-//! frames carry a session id minted by the server, which is what lets every
-//! client's data arrive on the same service route.
-
 mod client;
 mod server;
 mod stream;

@@ -10,13 +10,30 @@ use tracing_subscriber::filter::LevelFilter;
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let filter = EnvFilter::builder()
-        .with_default_directive(LevelFilter::INFO.into())
+    let cli = cli::Cli::parse();
+
+    // default level is warn across the board
+    // -v sets level to info across the board
+    // -vv additionally sets skirt's level to debug (rest stays at info)
+    let mut filter = EnvFilter::builder()
+        .with_default_directive(
+            if cli.verbose == 0 {
+                LevelFilter::WARN
+            } else {
+                LevelFilter::INFO
+            }
+            .into(),
+        )
         .from_env_lossy();
+    if cli.verbose >= 2 {
+        filter = filter
+            .add_directive("skirt_core=debug".parse().expect("valid directive"))
+            .add_directive("skirt_node=debug".parse().expect("valid directive"));
+    }
 
     tracing_subscriber::fmt().with_env_filter(filter).init();
 
-    match cli::Cli::parse().command {
+    match cli.command {
         cli::Command::Tunnel(args) => tunnel(args).await,
         cli::Command::Proxy(args) => proxy(args),
         cli::Command::Serve(args) => serve(args).await,
@@ -35,15 +52,14 @@ async fn serve(args: cli::ServeArgs) -> Result<()> {
     node.wait_for_network().await?;
 
     let server = Server::new(node);
-    let address = server.create_service().await?;
-    println!("{address}");
-
-    server
-        .serve(move |stream| async move {
+    server.register_service(
+        move |stream| async move {
             let local = tokio::net::TcpStream::connect(target).await?;
             skirt_core::pipe::copy(local, &stream).await
-        })
-        .await?;
+        },
+        None,
+    );
+    server.serve().await?;
     Ok(())
 }
 

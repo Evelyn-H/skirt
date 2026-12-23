@@ -19,7 +19,7 @@ pub struct Stream {
     /// where to send frames. swapped on a route change.
     target: Arc<ArcSwap<RouteId>>,
     // make sure the receiver doesn't accidentally get cloned
-    // because:
+    // because (quoting the flume docs):
     // > Cloning the receiver does not turn this channel into a broadcast channel.
     // > Each message will only be received by a single receiver.
     incoming: Arc<flume::Receiver<Bytes>>,

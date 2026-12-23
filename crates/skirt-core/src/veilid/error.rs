@@ -1,5 +1,3 @@
-//! the veilid layer's error type.
-
 use skirt_node::NodeError;
 use veilid_core::VeilidAPIError;
 

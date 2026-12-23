@@ -1,11 +1,12 @@
 //! the client side of a skirt session.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, RwLock, Weak};
+use std::sync::{Arc, Weak};
 
 use arc_swap::ArcSwap;
 use bytes::Bytes;
 use skirt_node::{Node, NodeError, UpdateHandler};
+use veilid_core::tools::parking_lot::RwLock;
 use veilid_core::tools::spawn::spawn_detached;
 use veilid_core::{
     RouteId, VeilidAPIError, VeilidAppMessage, VeilidRouteChange, VeilidValueChange,
@@ -16,10 +17,10 @@ use crate::session::{FRAME_QUEUE_SIZE, SessionError, SessionId, Stream};
 use crate::veilid::dht::ServiceReader;
 use crate::veilid::error::Error as VeilidError;
 use crate::veilid::keys;
-use crate::veilid::route::{OwnedRoute, RemoteRoute};
+use crate::veilid::route::OwnedRoute;
 use crate::wire::{Message, Reply, Request};
 
-/// a client to connect to a skirt server.
+/// skirt client
 ///
 /// - a single client can connect to many services running on different skirt servers.
 /// - instantating more than one client is unsupported.
@@ -33,7 +34,6 @@ struct Inner {
     node: Node,
     /// one open record with a watch for each connected service.
     /// behind an rwlock to keep many parallel reads fast.
-    // (if this becomes a problem, try parking lot or the tokio async rwlock)
     services: RwLock<HashMap<keys::Address, ServiceReader>>,
     /// all active sessions
     sessions: RwLock<HashMap<SessionId, ActiveSession>>,
@@ -71,13 +71,7 @@ impl Client {
     /// connect to a service at a given address.
     pub async fn connect(&self, address: keys::Address) -> Result<ClientSession, ClientError> {
         // check if we're already connected to this service
-        let known = self
-            .inner
-            .services
-            .read()
-            .expect("client table poisoned")
-            .get(&address)
-            .cloned();
+        let known = self.inner.services.read().get(&address).cloned();
         let service = if let Some(service) = known {
             // and no need to do anything if we are
             service
@@ -89,13 +83,12 @@ impl Client {
             self.inner
                 .services
                 .write()
-                .expect("client table poisoned")
                 .insert(address.clone(), service.clone());
             service
         };
 
         // get the currently live route for this service from the record
-        let service_route = service.read().await?;
+        let service_route = service.import().await?;
         // allocate a new local route for this connection
         let local_route = OwnedRoute::alloc(&self.inner.node).await?;
         // and send out the request to connect :)
@@ -103,33 +96,28 @@ impl Client {
             Ok(id) => id,
             Err(e) => {
                 // make sure we free our local route if we failed to connect
-                local_route.release(&self.inner.node);
+                local_route.release();
                 // :'(
                 return Err(e);
             }
         };
 
-        // wrap it in a nice blanket
-        let remote_route = Arc::new(ArcSwap::from_pointee(service_route.id().clone()));
-        // and create the channel that will hold incoming frames from the service
+        let remote_route = Arc::new(ArcSwap::from_pointee(service_route.clone()));
+        // create the channel that will hold incoming frames from the service
         let (incoming, receiver) = flume::bounded(FRAME_QUEUE_SIZE);
         // <3
-        self.inner
-            .sessions
-            .write()
-            .expect("client table poisoned")
-            .insert(
-                id.clone(),
-                ActiveSession {
-                    address,
-                    remote_route: Arc::clone(&remote_route),
-                    local_route,
-                    incoming,
-                },
-            );
+        self.inner.sessions.write().insert(
+            id.clone(),
+            ActiveSession {
+                address,
+                remote_route: remote_route.clone(),
+                local_route,
+                incoming,
+            },
+        );
         tracing::info!(session = ?id.as_bytes(), "session established");
 
-        let stream = Stream::new(self.inner.node.clone(), id, remote_route, receiver);
+        let stream = Stream::new(self.inner.node.clone(), id, remote_route.clone(), receiver);
         Ok(ClientSession {
             client: self.clone(),
             stream,
@@ -139,7 +127,7 @@ impl Client {
     /// initiate a connection to the remote service.
     async fn hello(
         &self,
-        service_route: &RemoteRoute,
+        service_route: &RouteId,
         local_route: &OwnedRoute,
     ) -> Result<SessionId, ClientError> {
         let hello = Request::Hello {
@@ -150,7 +138,7 @@ impl Client {
             .node
             .routing_context()?
             .app_call(
-                veilid_core::Target::RouteId(service_route.id().clone()),
+                veilid_core::Target::RouteId(service_route.clone()),
                 hello.encode()?,
             )
             .await?;
@@ -162,36 +150,25 @@ impl Client {
 
     /// remove session and free the local route.
     fn goodbye(&self, id: &SessionId) {
-        let Some(live) = self
-            .inner
-            .sessions
-            .write()
-            .expect("client table poisoned")
-            .remove(id)
-        else {
-            tracing::warn!("tried to disconnect from nonexistent session");
+        let Some(live) = self.inner.sessions.write().remove(id) else {
+            tracing::debug!("session already gone");
             return;
         };
-        live.local_route.release(&self.inner.node);
-        tracing::debug!("local route released");
+        spawn_detached("client_route_release", async move {
+            live.local_route.release();
+            tracing::debug!("local route released");
+        });
     }
 
     /// re-reads a service's published route and updates session.
-    ///
-    /// reads a local copy, since we're watching the record this should always be fresh
+    /// since we're watching the record this should always be fresh
     async fn refresh_service(&self, address: keys::Address) {
-        let reader = self
-            .inner
-            .services
-            .read()
-            .expect("client table poisoned")
-            .get(&address)
-            .cloned();
+        let reader = self.inner.services.read().get(&address).cloned();
         let Some(reader) = reader else {
             return;
         };
 
-        let route = match reader.read().await {
+        let route = match reader.import().await {
             Ok(route) => route,
             Err(e) => {
                 tracing::warn!(error = %e, %address, "could not resolve service route");
@@ -199,18 +176,11 @@ impl Client {
             }
         };
 
-        let target = route.id().clone();
         // in theory there should only be one, but yknow
-        for live in self
-            .inner
-            .sessions
-            .read()
-            .expect("client table poisoned")
-            .values()
-        {
+        for live in self.inner.sessions.read().values() {
             if live.address == address {
-                live.remote_route.store(Arc::new(target.clone()));
-                tracing::info!(%address, route = %target, "service route refreshed");
+                live.remote_route.store(Arc::new(route.clone()));
+                tracing::info!(%address, route = %route, "service route refreshed");
             }
         }
     }
@@ -230,7 +200,6 @@ impl Client {
             .inner
             .sessions
             .read()
-            .expect("client table poisoned")
             .get(id)
             .map(|live| Arc::clone(&live.remote_route))
             .ok_or(SessionError::NoRoute)?;
@@ -240,12 +209,12 @@ impl Client {
         // and send it to the remote service
         if let Err(e) = self.route_update(id, &target, &route).await {
             // server rejected us, free the local route
-            route.release(&self.inner.node);
+            route.release();
             return Err(e);
         }
 
         // yay! now update our local route
-        let mut sessions = self.inner.sessions.write().expect("client table poisoned");
+        let mut sessions = self.inner.sessions.write();
         if let Some(live) = sessions.get_mut(id) {
             live.local_route = route;
             tracing::info!(session = ?id.as_bytes(), route = %live.local_route.id(), "session route updated");
@@ -254,12 +223,12 @@ impl Client {
             drop(sessions);
             tracing::error!(session = ?id.as_bytes(), "failed to get write lock while updating local route");
             // sad girl hours
-            route.release(&self.inner.node);
+            route.release();
             Ok(())
         }
     }
 
-    /// send out a new local route to the remote service
+    /// notifies remote service of our new local route
     async fn route_update(
         &self,
         id: &SessionId,
@@ -289,7 +258,6 @@ impl Client {
     }
 }
 
-/// a handle to one live session. getting one is [`Client::connect`].
 #[derive(Clone)]
 pub struct ClientSession {
     client: Client,
@@ -297,17 +265,14 @@ pub struct ClientSession {
 }
 
 impl ClientSession {
-    /// the bytes stream for this session.
     pub fn stream(&self) -> &Stream {
         &self.stream
     }
 
-    /// says goodbye and frees our route.
-    /// explicit rather than `Drop`: both steps are async.
     pub async fn close(self) {
         // this looks silly.
         // it feels a tad gross to have a reference to the client in here to begin with.
-        // well, maybe some day
+        // well, maybe some day we can rethink this
         self.stream.goodbye().await;
         self.client.goodbye(self.stream.id());
     }
@@ -338,7 +303,7 @@ impl UpdateHandler for Handler {
         match message {
             Message::Frame { session, datagram } => {
                 if let Ok(id) = SessionId::from_bytes(session) {
-                    let sessions = client.inner.sessions.read().expect("client table poisoned");
+                    let sessions = client.inner.sessions.read();
                     if let Some(live) = sessions.get(&id) {
                         live.incoming.try_send(datagram).unwrap_or_else(
                             |e| tracing::warn!(error = ?e, "failed to enqueue frame into channel"),
@@ -367,13 +332,7 @@ impl UpdateHandler for Handler {
         }
 
         let address = keys::Address::from_veilid(change.key.clone());
-        if !client
-            .inner
-            .services
-            .read()
-            .expect("client table poisoned")
-            .contains_key(&address)
-        {
+        if !client.inner.services.read().contains_key(&address) {
             tracing::warn!(address = %address, "received value change for disconnected service");
             return;
         }
@@ -386,44 +345,43 @@ impl UpdateHandler for Handler {
         let Some(client) = self.client() else {
             return;
         };
-
-        // our own session route died: replace it and tell the service
-        for route in &change.dead_routes {
-            let session = client
-                .inner
-                .sessions
-                .read()
-                .expect("client table poisoned")
-                .iter()
-                .find_map(|(id, live)| (live.local_route.id() == route).then(|| id.clone()));
-            if let Some(id) = session {
-                tracing::info!(route = %route, "session route died");
-                let client = client.clone();
-                spawn_detached("session_route_update", async move {
-                    client.recover_route(id).await;
-                });
+        let dead_routes = change.dead_routes.clone();
+        let dead_remote_routes = change.dead_remote_routes.clone();
+        spawn_detached("route_change", async move {
+            // our own session route died: replace it and tell the service
+            for route in &dead_routes {
+                let session =
+                    client.inner.sessions.read().iter().find_map(|(id, live)| {
+                        (live.local_route.id() == route).then(|| id.clone())
+                    });
+                if let Some(id) = session {
+                    tracing::info!(route = %route, "session route died");
+                    let client = client.clone();
+                    spawn_detached("session_route_update", async move {
+                        client.recover_route(id).await;
+                    });
+                }
             }
-        }
 
-        // an imported service route died, refresh it
-        for route in &change.dead_remote_routes {
-            let addresses: HashSet<keys::Address> = client
-                .inner
-                .sessions
-                .read()
-                .expect("client table poisoned")
-                .values()
-                .filter(|live| live.remote_route.load_full().as_ref() == route)
-                .map(|live| live.address.clone())
-                .collect();
-            for address in addresses {
-                tracing::info!(route = %route, %address, "service route died, refreshing");
-                let client = client.clone();
-                spawn_detached("service_route_refresh", async move {
-                    client.refresh_service(address).await;
-                });
+            // an imported service route died, refresh it
+            for route in &dead_remote_routes {
+                let addresses: HashSet<keys::Address> = client
+                    .inner
+                    .sessions
+                    .read()
+                    .values()
+                    .filter(|live| live.remote_route.load_full().as_ref() == route)
+                    .map(|live| live.address.clone())
+                    .collect();
+                for address in addresses {
+                    tracing::info!(route = %route, %address, "service route died, refreshing");
+                    let client = client.clone();
+                    spawn_detached("service_route_refresh", async move {
+                        client.refresh_service(address).await;
+                    });
+                }
             }
-        }
+        });
     }
 }
 

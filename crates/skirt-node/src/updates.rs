@@ -1,8 +1,9 @@
-//! update dispatch.
+//! veilid event dispatch.
 
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 
 use veilid_core::UpdateCallback;
+use veilid_core::tools::parking_lot::RwLock;
 use veilid_core::tools::spawn::spawn_detached;
 use veilid_core::tools::stop_token::StopToken;
 use veilid_core::{
@@ -13,10 +14,11 @@ use veilid_core::{
 // most of this is shamelessly stolen from https://codeberg.org/cmars/veilnet/src/branch/main/src/connection/updates.rs
 // thank you for the wonderful code <3
 
-/// receives veilid updates. every method does nothing by default,
-/// so a handler only implements what it needs.
+/// veilid update handler interface
+/// default impls do nothing by default,
+/// a handler only implements what it needs.
 ///
-/// handlers run on the drain background task, in order, and must not block or await:
+/// implementations must not block or await, or risk stalling other events
 pub trait UpdateHandler {
     fn log(&self, _log: &VeilidLog) {}
     fn app_message(&self, _message: &VeilidAppMessage) {}
@@ -59,10 +61,10 @@ impl<T: UpdateHandler> UpdateHandler for Arc<T> {
     }
 }
 
-/// an ordered set of handlers, each event delivered to every one.
+/// an ordered sequence of handlers
+/// every handler will see every event
 ///
-/// add handlers before the node starts, never from inside a handler:
-/// dispatch holds the read lock, so a nested add deadlocks.
+/// adding more handlers from within a handler will deadlock,
 #[derive(Default)]
 pub struct HandlerChain {
     handlers: RwLock<Vec<Arc<dyn UpdateHandler + Send + Sync>>>,
@@ -74,14 +76,11 @@ impl HandlerChain {
     }
 
     pub fn add<T: UpdateHandler + Send + Sync + 'static>(&self, handler: T) {
-        self.handlers
-            .write()
-            .expect("handler chain poisoned")
-            .push(Arc::new(handler));
+        self.handlers.write().push(Arc::new(handler));
     }
 
     fn each(&self, f: impl Fn(&dyn UpdateHandler)) {
-        let handlers = self.handlers.read().expect("handler chain poisoned");
+        let handlers = self.handlers.read();
         for handler in handlers.iter() {
             f(handler.as_ref());
         }
@@ -132,11 +131,12 @@ impl UpdateHandler for HandlerChain {
     }
 }
 
-/// sad girl hours if this fills up
+/// it's so over if this fills up
 const CAPACITY: usize = 1024;
 
-/// the callback veilid calls.
-/// queues every event internally so we never block the veilid thread.
+/// event dispatcher
+/// managers handlers and dispatches events to them
+/// uses a channel with a drain task internally to avoid blocking the veilid thread.
 pub struct UpdateDispatch {
     handlers: Arc<HandlerChain>,
     updates: flume::Sender<VeilidUpdate>,
@@ -174,13 +174,13 @@ impl UpdateDispatch {
         !shutdown
     }
 
-    /// start the background task to drain the queue
+    /// start the background task to continually drain the queue
     pub fn spawn(self: &Arc<Self>, mut stop: StopToken) {
         let dispatch = Arc::clone(self);
         spawn_detached("update_dispatch", async move {
             loop {
                 tokio::select! {
-                    biased;
+                    biased; // always stop right away if we get the signal
                     () = &mut stop => break,
                     keep_going = dispatch.drain() => if !keep_going { break },
                 }
@@ -189,9 +189,7 @@ impl UpdateDispatch {
     }
 }
 
-/// logs every update at debug level.
-///
-/// veilid's own log stream is skipped, it is far too chatty.
+/// logs every event at debug level.
 #[derive(Default)]
 pub struct UpdateLogger;
 
