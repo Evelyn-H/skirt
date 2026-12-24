@@ -1,11 +1,3 @@
-# rebuild + run the sshd test image in one step:
-#   podman compose up --build sshd
-# or detached:
-#   podman compose up -d --build sshd
-#
-# the base image is a build-only service: entrypoint `true` means it builds
-# `skirt:base` and exits, while sshd and proxy build FROM it.
-
 services:
   base:
     build:
@@ -22,14 +14,3 @@ services:
     network_mode: host
     depends_on:
       - base
-
-  # placeholder until `skirt proxy` is implemented. uncomment once it lands.
-  # proxy:
-  #   build:
-  #     context: .
-  #     dockerfile: containers/proxy.Containerfile
-  #   image: skirt:proxy
-  #   ports:
-  #     - "1080:1080"
-  #   depends_on:
-  #     - base
