@@ -1,7 +1,7 @@
 # builds the skirt binary into a minimal runtime image.
 
 # build stage
-FROM docker.io/library/rust:1.89-bookworm AS build
+FROM docker.io/library/rust:1.95-bookworm AS build
 
 WORKDIR /src
 COPY . .

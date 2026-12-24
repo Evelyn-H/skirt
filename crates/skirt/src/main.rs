@@ -25,6 +25,12 @@ async fn main() -> Result<()> {
             .into(),
         )
         .from_env_lossy();
+    // disabling an annoying harmless warning
+    filter = filter.add_directive(
+        "web_transport_quinn::session=off"
+            .parse()
+            .expect("valid directive"),
+    );
     if cli.verbose >= 2 {
         filter = filter
             .add_directive("skirt_core=debug".parse().expect("valid directive"))

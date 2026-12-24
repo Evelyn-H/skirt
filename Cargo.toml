@@ -5,7 +5,7 @@ members = ["crates/skirt-core", "crates/skirt-node", "crates/skirt"]
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.89"
+rust-version = "1.95"
 
 [workspace.dependencies]
 anyhow = "1"
@@ -30,4 +30,4 @@ tokio = { version = "1", features = [
 ] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-veilid-core = "0.5.8"
+veilid-core = "0.6.0"

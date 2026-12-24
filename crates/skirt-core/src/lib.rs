@@ -1,5 +1,8 @@
 //! library for the skirt proxy.
 
+// this is how you know we're doing cool stuff 😎
+#![recursion_limit = "256"]
+
 use veilid_core::tools::spawn_detached;
 
 pub mod codec;
