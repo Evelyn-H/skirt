@@ -144,8 +144,7 @@ impl Node {
         self.0
             .api
             .routing_context()
-            // .map(|context| context.with_sequencing(veilid_core::Sequencing::PreferUnordered))
-            .map(|context| context.with_sequencing(veilid_core::Sequencing::EnsureOrdered))
+            .map(|context| context.with_sequencing(veilid_core::Sequencing::PreferUnordered))
             .map_err(|_| NodeError::Closed)
     }
 

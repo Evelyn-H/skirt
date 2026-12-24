@@ -1,19 +1,15 @@
-# sshd exposed over skirt, for testing the tunnel against a real protocol.
-# build: podman build -f containers/sshd.Containerfile -t skirt:sshd .
-# run:   podman run --rm --name skirt-sshd skirt:sshd
-# then read the record key from the logs and, on the host:
-#        skirt tunnel <record-key> --listen 127.0.0.1:2222
-#        ssh -p 2222 root@127.0.0.1
-#
-# sshd's port is deliberately not published: it is only reachable over skirt.
-
+# sshd exposed over skirt for testing
 FROM skirt:base
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        openssh-server passwd \
+    openssh-server \
     && rm -rf /var/lib/apt/lists/*
 
-COPY containers/sshd-entrypoint.sh /usr/local/bin/skirt-sshd-entrypoint
+# bake host keys into the image so they don't change on every run.
+RUN ssh-keygen -A
+
+COPY containers/sshd/sshd.conf /etc/ssh/sshd_config.d/skirt.conf
+COPY containers/sshd/entrypoint.sh /usr/local/bin/skirt-sshd-entrypoint
 RUN chmod +x /usr/local/bin/skirt-sshd-entrypoint
 
 # login password; override at run time with -e SSHD_PASSWORD=...

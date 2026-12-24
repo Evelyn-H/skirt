@@ -1,7 +1,5 @@
-# socks5 proxy. `skirt proxy` is not implemented yet, so this image
-# currently exits with "proxy is not implemented yet".
-# build: podman build -f containers/proxy.Containerfile -t skirt:proxy .
-# run:   podman run --rm -p 1080:1080 skirt:proxy
+# socks5 proxy
+# intended as an easy way for users to run a skirt proxy without needing to install things directly on their machine
 
 FROM skirt:base
 
