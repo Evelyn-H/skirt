@@ -1,11 +1,10 @@
-use skirt_node::NodeError;
 use veilid_core::VeilidAPIError;
 
-use crate::codec::CodecError;
+use crate::{codec::CodecError, veilid::NodeError};
 
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
-pub enum Error {
+pub enum VeilidError {
     #[error(transparent)]
     Node(#[from] NodeError),
     #[error(transparent)]

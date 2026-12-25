@@ -4,12 +4,12 @@ use std::sync::Arc;
 
 use arc_swap::ArcSwap;
 use bytes::Bytes;
-use skirt_node::Node;
 use veilid_core::{RouteId, Target};
 
 use crate::codec::Codec;
 use crate::session::SessionId;
-use crate::veilid::error::Error as VeilidError;
+use crate::veilid::Node;
+use crate::veilid::error::VeilidError;
 use crate::wire::Message;
 
 #[derive(Clone)]

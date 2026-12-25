@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/skirt-core", "crates/skirt-node", "crates/skirt"]
+members = ["crates/skirt-core", "crates/skirt"]
 
 [workspace.package]
 version = "0.1.0"
@@ -18,7 +18,6 @@ num_enum = "0.7"
 postcard = { version = "1.2", default-features = false, features = ["use-std"] }
 rand = "0.9"
 serde = { version = "1", features = ["derive"] }
-skirt-node = { path = "crates/skirt-node", version = "0.1.0" }
 thiserror = "2"
 tokio = { version = "1", features = [
     "io-util",

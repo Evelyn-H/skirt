@@ -9,7 +9,6 @@ use std::sync::{Arc, Weak};
 
 use arc_swap::ArcSwap;
 use bytes::Bytes;
-use skirt_node::{Node, UpdateHandler};
 use tokio::sync::{Notify, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use veilid_core::tools::parking_lot::Mutex;
 use veilid_core::tools::spawn_detached;
@@ -20,7 +19,8 @@ use crate::config::ServiceConfig;
 use crate::session::{FRAME_QUEUE_SIZE, SessionError, SessionId, Stream};
 use crate::spawn_fallible;
 use crate::veilid::dht::ServiceWriter;
-use crate::veilid::error::Error as VeilidError;
+use crate::veilid::error::VeilidError;
+use crate::veilid::{Node, UpdateHandler};
 use crate::wire::{Message, RejectionReason, Reply, Request};
 
 /// the per-session handler, spawned for each accepted session.
@@ -499,12 +499,13 @@ impl From<VeilidAPIError> for ServerError {
 
 #[cfg(test)]
 mod tests {
+    use crate::keys::CRYPTO_KIND;
+
     use super::*;
-    use crate::veilid::keys;
 
     fn route(n: u8) -> RouteId {
         RouteId::new(
-            keys::CRYPTO_KIND,
+            CRYPTO_KIND,
             veilid_core::BareRouteId::new(&[n; veilid_core::VLD0_HASH_DIGEST_LENGTH]),
         )
     }

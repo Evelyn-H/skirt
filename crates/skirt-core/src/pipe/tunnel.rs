@@ -5,8 +5,10 @@ use std::net::SocketAddr;
 use tokio::net::{TcpListener, TcpStream};
 use veilid_core::tools::spawn_detached;
 
-use crate::session::{Client, ClientError};
-use crate::veilid::keys::Address;
+use crate::{
+    keys::Address,
+    session::{Client, ClientError},
+};
 
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]

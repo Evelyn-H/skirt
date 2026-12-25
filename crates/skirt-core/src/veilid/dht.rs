@@ -5,14 +5,14 @@
 
 use bytes::Bytes;
 use serde::{Deserialize, Serialize};
-use skirt_node::Node;
 use veilid_core::tools::parking_lot::RwLock;
 use veilid_core::{DHTSchema, KeyPair, ValueData};
 
 use crate::codec;
 use crate::config::ServiceConfig;
-use crate::veilid::error::Error;
-use crate::veilid::keys;
+use crate::keys::{Address, CRYPTO_KIND};
+use crate::veilid::Node;
+use crate::veilid::error::VeilidError;
 use crate::veilid::route::OwnedRoute;
 
 /// subkeys per service record.
@@ -32,7 +32,7 @@ struct PublishedRoute {
 /// writer for a service dht record.
 pub struct ServiceWriter {
     node: Node,
-    address: keys::Address,
+    address: Address,
     #[allow(dead_code, reason = "make ownership explicit")]
     owner: KeyPair,
     // rwlock for interior mutability
@@ -41,19 +41,20 @@ pub struct ServiceWriter {
 
 impl ServiceWriter {
     /// creates a new service record and opens it
-    pub async fn create(node: &Node) -> Result<Self, Error> {
+    pub async fn create(node: &Node) -> Result<Self, VeilidError> {
         let context = node.routing_context()?;
         let schema = DHTSchema::dflt(SERVICE_SUBKEYS)?;
 
-        let descriptor = context
-            .create_dht_record(keys::CRYPTO_KIND, schema, None)
-            .await?;
-        let owner = descriptor.owner_keypair().ok_or(Error::NoOwner)?.clone();
+        let descriptor = context.create_dht_record(CRYPTO_KIND, schema, None).await?;
+        let owner = descriptor
+            .owner_keypair()
+            .ok_or(VeilidError::NoOwner)?
+            .clone();
         // `create_dht_record` gives us default encryption, by well, default
         // so we do some juggling to drop the defult encruption,
         // because a skirt address is public anyway and the added encryption key would double the length.
         let bare = veilid_core::RecordKey::from_opaque(descriptor.key().opaque(), None);
-        let address = keys::Address::from_veilid(bare);
+        let address = Address::from_veilid(bare);
         context.close_dht_record(descriptor.key()).await?;
         // reopen without the default encryption key
         let _ = context
@@ -65,7 +66,7 @@ impl ServiceWriter {
     }
 
     /// opens an existing service record
-    pub async fn open(node: &Node, config: &ServiceConfig) -> Result<Self, Error> {
+    pub async fn open(node: &Node, config: &ServiceConfig) -> Result<Self, VeilidError> {
         let context = node.routing_context()?;
         let _ = context
             .open_dht_record(
@@ -81,9 +82,9 @@ impl ServiceWriter {
     /// constructs a new service writer with a fresh route for the given record
     async fn with_route(
         node: &Node,
-        address: keys::Address,
+        address: Address,
         owner: KeyPair,
-    ) -> Result<Self, Error> {
+    ) -> Result<Self, VeilidError> {
         let route = OwnedRoute::alloc(node).await?;
         let writer = Self {
             node: node.clone(),
@@ -101,7 +102,7 @@ impl ServiceWriter {
     }
 
     /// refreshes the route
-    pub async fn rotate(&self) -> Result<(), Error> {
+    pub async fn rotate(&self) -> Result<(), VeilidError> {
         let route = OwnedRoute::alloc(&self.node).await?;
         let blob = route.blob().to_vec();
         if let Err(e) = self.publish_subkey(ROUTE_SUBKEY, &blob).await {
@@ -113,7 +114,7 @@ impl ServiceWriter {
     }
 
     /// publishes a route to a given subkey
-    async fn publish_subkey(&self, subkey: u32, blob: &[u8]) -> Result<(), Error> {
+    async fn publish_subkey(&self, subkey: u32, blob: &[u8]) -> Result<(), VeilidError> {
         let published_route = PublishedRoute {
             blob: Bytes::copy_from_slice(blob),
         };
@@ -139,11 +140,11 @@ impl ServiceWriter {
                 tracing::info!(record = %self.address, subkey, "route published");
                 Ok(())
             }
-            Some(_) => Err(Error::LostWrite(subkey)),
+            Some(_) => Err(VeilidError::LostWrite(subkey)),
         }
     }
 
-    pub fn address(&self) -> &keys::Address {
+    pub fn address(&self) -> &Address {
         &self.address
     }
 
@@ -156,13 +157,13 @@ impl ServiceWriter {
 #[derive(Clone)]
 pub struct ServiceReader {
     node: Node,
-    address: keys::Address,
+    address: Address,
 }
 
 impl ServiceReader {
     /// opens a service record and watches every subkey.
     /// any watch updates will come in through the veilid update events
-    pub async fn open(node: &Node, address: keys::Address) -> Result<Self, Error> {
+    pub async fn open(node: &Node, address: Address) -> Result<Self, VeilidError> {
         let context = node.routing_context()?;
         let _ = context
             .open_dht_record(address.to_veilid(), None, None)
@@ -177,19 +178,19 @@ impl ServiceReader {
         })
     }
 
-    pub fn address(&self) -> &keys::Address {
+    pub fn address(&self) -> &Address {
         &self.address
     }
 
     /// imports the currently published route
     /// since we've always got a watch this should be live(ish)
-    pub async fn import(&self) -> Result<veilid_core::RouteId, Error> {
+    pub async fn import(&self) -> Result<veilid_core::RouteId, VeilidError> {
         let value: Option<ValueData> = self
             .node
             .routing_context()?
             .get_dht_value(self.address.to_veilid(), ROUTE_SUBKEY, false)
             .await?;
-        let value = value.ok_or(Error::Empty(ROUTE_SUBKEY))?;
+        let value = value.ok_or(VeilidError::Empty(ROUTE_SUBKEY))?;
         let published: PublishedRoute = codec::decode(value.data())?;
         Ok(self.node.import_route(&published.blob)?)
     }

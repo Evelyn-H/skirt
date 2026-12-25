@@ -7,6 +7,7 @@ use veilid_core::tools::spawn_detached;
 
 pub mod codec;
 pub mod config;
+pub mod keys;
 pub mod pipe;
 pub mod session;
 pub mod veilid;

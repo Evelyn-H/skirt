@@ -3,5 +3,5 @@
 /.vscode
 /.skirt
 *.test
-PLAN.md
-FIXES.md
+*.md
+!README.md

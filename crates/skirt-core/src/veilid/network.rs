@@ -5,7 +5,7 @@ use veilid_core::tools::spawn::spawn_detached;
 use veilid_core::tools::stop_token::StopToken;
 use veilid_core::{AttachmentState, VeilidStateAttachment, VeilidStateNetwork};
 
-use crate::updates::UpdateHandler;
+use crate::veilid::UpdateHandler;
 
 /// overview of network status
 #[derive(Debug, Clone, PartialEq, Eq)]

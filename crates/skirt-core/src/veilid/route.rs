@@ -4,10 +4,9 @@
 
 use std::time::Duration;
 
-use skirt_node::{Node, NodeError};
 use veilid_core::{RouteId, VeilidAPIError};
 
-use crate::veilid::error::Error;
+use crate::veilid::{Node, NodeError, error::VeilidError};
 
 /// total allocation before giving up.
 const ALLOC_ATTEMPTS: u32 = 3;
@@ -31,7 +30,7 @@ impl std::fmt::Debug for OwnedRoute {
 impl OwnedRoute {
     /// allocates a new route, retrying on failure
     /// (this can take a hot second sometimes, even on the happy path)
-    pub async fn alloc(node: &Node) -> Result<Self, Error> {
+    pub async fn alloc(node: &Node) -> Result<Self, VeilidError> {
         let api = node.api();
         let mut attempts = 0;
 
@@ -61,7 +60,7 @@ impl OwnedRoute {
                     .await;
                 }
                 // alas...
-                Err(error) => return Err(Error::Allocation { attempts, error }),
+                Err(error) => return Err(VeilidError::Allocation { attempts, error }),
             }
         }
     }

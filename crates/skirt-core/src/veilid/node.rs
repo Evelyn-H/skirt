@@ -9,8 +9,8 @@ use veilid_core::{
     Crypto, CryptoKind, CryptoSystemGuard, RoutingContext, VeilidAPI, VeilidComponentGuard,
 };
 
-use crate::network::{NetworkState, NetworkWatcher, watch_network_state};
-use crate::updates::{HandlerChain, UpdateDispatch, UpdateHandler, UpdateLogger};
+use crate::veilid::network::{NetworkWatcher, watch_network_state};
+use crate::veilid::{HandlerChain, NetworkState, UpdateDispatch, UpdateHandler, UpdateLogger};
 
 /// global api reference so we can use it in the crypto helper below
 static API: OnceLock<VeilidAPI> = OnceLock::new();

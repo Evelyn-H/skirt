@@ -2977,7 +2977,6 @@ dependencies = [
  "anyhow",
  "clap",
  "skirt-core",
- "skirt-node",
  "tokio",
  "tracing",
  "tracing-subscriber",
@@ -2995,18 +2994,6 @@ dependencies = [
  "postcard",
  "rand 0.9.5",
  "serde",
- "skirt-node",
- "thiserror 2.0.21",
- "tokio",
- "tracing",
- "veilid-core",
-]
-
-[[package]]
-name = "skirt-node"
-version = "0.1.0"
-dependencies = [
- "flume",
  "thiserror 2.0.21",
  "tokio",
  "tracing",

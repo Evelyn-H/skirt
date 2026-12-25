@@ -5,7 +5,6 @@ use std::sync::{Arc, Weak};
 
 use arc_swap::ArcSwap;
 use bytes::Bytes;
-use skirt_node::{Node, NodeError, UpdateHandler};
 use veilid_core::tools::parking_lot::RwLock;
 use veilid_core::tools::spawn::spawn_detached;
 use veilid_core::{
@@ -13,11 +12,12 @@ use veilid_core::{
 };
 
 use crate::codec::Codec;
+use crate::keys::Address;
 use crate::session::{FRAME_QUEUE_SIZE, SessionError, SessionId, Stream};
 use crate::veilid::dht::ServiceReader;
-use crate::veilid::error::Error as VeilidError;
-use crate::veilid::keys;
+use crate::veilid::error::VeilidError;
 use crate::veilid::route::OwnedRoute;
+use crate::veilid::{Node, NodeError, UpdateHandler};
 use crate::wire::{Message, Reply, Request};
 
 /// skirt client
@@ -34,14 +34,14 @@ struct Inner {
     node: Node,
     /// one open record with a watch for each connected service.
     /// behind an rwlock to keep many parallel reads fast.
-    services: RwLock<HashMap<keys::Address, ServiceReader>>,
+    services: RwLock<HashMap<Address, ServiceReader>>,
     /// all active sessions
     sessions: RwLock<HashMap<SessionId, ActiveSession>>,
 }
 
 struct ActiveSession {
     /// remote service address
-    address: keys::Address,
+    address: Address,
     /// currently active remote route
     remote_route: Arc<ArcSwap<RouteId>>,
     /// currently active local route
@@ -69,7 +69,7 @@ impl Client {
     }
 
     /// connect to a service at a given address.
-    pub async fn connect(&self, address: keys::Address) -> Result<ClientSession, ClientError> {
+    pub async fn connect(&self, address: Address) -> Result<ClientSession, ClientError> {
         // check if we're already connected to this service
         let known = self.inner.services.read().get(&address).cloned();
         let service = if let Some(service) = known {
@@ -162,7 +162,7 @@ impl Client {
 
     /// re-reads a service's published route and updates session.
     /// since we're watching the record this should always be fresh
-    async fn refresh_service(&self, address: keys::Address) {
+    async fn refresh_service(&self, address: Address) {
         let reader = self.inner.services.read().get(&address).cloned();
         let Some(reader) = reader else {
             return;
@@ -331,7 +331,7 @@ impl UpdateHandler for Handler {
             return;
         }
 
-        let address = keys::Address::from_veilid(change.key.clone());
+        let address = Address::from_veilid(change.key.clone());
         if !client.inner.services.read().contains_key(&address) {
             tracing::warn!(address = %address, "received value change for disconnected service");
             return;
@@ -365,7 +365,7 @@ impl UpdateHandler for Handler {
 
             // an imported service route died, refresh it
             for route in &dead_remote_routes {
-                let addresses: HashSet<keys::Address> = client
+                let addresses: HashSet<Address> = client
                     .inner
                     .sessions
                     .read()

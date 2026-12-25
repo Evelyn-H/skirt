@@ -2,9 +2,9 @@ mod cli;
 
 use anyhow::{Context, Result, bail};
 use clap::Parser;
+use skirt_core::keys::Address;
 use skirt_core::session::{Client, Server};
-use skirt_core::veilid::keys::Address;
-use skirt_node::Node;
+use skirt_core::veilid::Node;
 use tracing_subscriber::EnvFilter;
 use tracing_subscriber::filter::LevelFilter;
 

@@ -4,18 +4,18 @@ use std::net::SocketAddr;
 
 use serde::{Deserialize, Serialize};
 
-use crate::veilid::keys;
+use crate::keys::{Address, KeyPair};
 
 /// everything you need to run the service.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ServiceConfig {
-    address: keys::Address,
-    keypair: keys::KeyPair,
+    address: Address,
+    keypair: KeyPair,
     local: SocketAddr,
 }
 
 impl ServiceConfig {
-    pub fn new(address: keys::Address, keypair: keys::KeyPair, local: SocketAddr) -> Self {
+    pub fn new(address: Address, keypair: KeyPair, local: SocketAddr) -> Self {
         Self {
             address,
             keypair,
@@ -24,12 +24,12 @@ impl ServiceConfig {
     }
 
     /// stable address of the dht record for this service
-    pub fn address(&self) -> &keys::Address {
+    pub fn address(&self) -> &Address {
         &self.address
     }
 
     /// the owner keypair, needed to write (republish routes) to the record.
-    pub fn keypair(&self) -> &keys::KeyPair {
+    pub fn keypair(&self) -> &KeyPair {
         &self.keypair
     }
 

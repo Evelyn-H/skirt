@@ -14,7 +14,6 @@ num_enum.workspace = true
 postcard.workspace = true
 rand.workspace = true
 serde.workspace = true
-skirt-node.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
