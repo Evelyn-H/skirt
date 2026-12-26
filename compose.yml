@@ -6,11 +6,24 @@ services:
     image: skirt:base
     entrypoint: ["true"]
 
-  sshd:
+  # == testing services ==
+  # these are intended for use while developing skirt only!
+  # do not share skirt addresses to these containers!
+
+  testing-sshd:
     build:
       context: .
-      dockerfile: containers/sshd.Containerfile
+      dockerfile: containers/testing/sshd.Containerfile
     image: skirt:sshd
+    network_mode: host
+    depends_on:
+      - base
+
+  testing-http-proxy:
+    build:
+      context: .
+      dockerfile: containers/testing/http-proxy.Containerfile
+    image: skirt:http-proxy
     network_mode: host
     depends_on:
       - base

@@ -10,4 +10,4 @@ mkdir -p /run/sshd
 /usr/sbin/sshd -D &
 
 # expose sshd over skirt
-exec skirt serve --target 127.0.0.1:2222 -v
+exec skirt serve --target 127.0.0.1:2222 -vv

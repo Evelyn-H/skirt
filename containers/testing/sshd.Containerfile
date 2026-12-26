@@ -8,8 +8,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # bake host keys into the image so they don't change on every run.
 RUN ssh-keygen -A
 
-COPY containers/sshd/sshd.conf /etc/ssh/sshd_config.d/skirt.conf
-COPY containers/sshd/entrypoint.sh /usr/local/bin/skirt-sshd-entrypoint
+COPY containers/testing/sshd/sshd.conf /etc/ssh/sshd_config.d/skirt.conf
+COPY containers/testing/sshd/entrypoint.sh /usr/local/bin/skirt-sshd-entrypoint
 RUN chmod +x /usr/local/bin/skirt-sshd-entrypoint
 
 # login password; override at run time with -e SSHD_PASSWORD=...
