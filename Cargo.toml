@@ -16,7 +16,14 @@ data-encoding = "2"
 flume = "0.12"
 num_enum = "0.7"
 postcard = { version = "1.2", default-features = false, features = ["use-std"] }
+quinn = { version = "0.11", default-features = false, features = [
+    "runtime-tokio",
+    "rustls-aws-lc-rs",
+] }
 rand = "0.9"
+rcgen = { version = "0.13", default-features = false, features = [
+    "aws_lc_rs",
+] }
 serde = { version = "1", features = ["derive"] }
 thiserror = "2"
 tokio = { version = "1", features = [

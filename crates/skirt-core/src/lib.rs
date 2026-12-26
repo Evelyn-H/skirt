@@ -9,6 +9,7 @@ pub mod codec;
 pub mod config;
 pub mod keys;
 pub mod pipe;
+pub(crate) mod quic;
 pub mod session;
 pub mod veilid;
 pub mod wire;

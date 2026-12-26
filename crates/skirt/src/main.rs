@@ -32,9 +32,7 @@ async fn main() -> Result<()> {
             .expect("valid directive"),
     );
     if cli.verbose >= 2 {
-        filter = filter
-            .add_directive("skirt_core=debug".parse().expect("valid directive"))
-            .add_directive("skirt_node=debug".parse().expect("valid directive"));
+        filter = filter.add_directive("skirt_core=debug".parse().expect("valid directive"));
     }
 
     tracing_subscriber::fmt().with_env_filter(filter).init();
