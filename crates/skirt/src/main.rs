@@ -57,9 +57,10 @@ async fn serve(args: cli::ServeArgs) -> Result<()> {
 
     let server = Server::new(node);
     server.register_service(
-        move |stream| async move {
+        move |conn| async move {
             let local = tokio::net::TcpStream::connect(target).await?;
-            skirt_core::pipe::copy(local, &stream).await
+            skirt_core::bridge_accept(&conn, local).await?;
+            anyhow::Ok(())
         },
         None,
     );
@@ -73,7 +74,7 @@ async fn tunnel(args: cli::TunnelArgs) -> Result<()> {
     node.attach().await?;
     node.wait_for_network().await?;
     let client = Client::new(node);
-    skirt_core::pipe::tunnel::tunnel(client, address, args.listen)
+    skirt_core::tunnel::tunnel(client, address, args.listen)
         .await
         .map_err(Into::into)
 }

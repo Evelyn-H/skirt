@@ -1,11 +1,16 @@
 //! attachment and network state.
 
+use std::time::Duration;
+
 use tokio::sync::watch;
 use veilid_core::tools::spawn::spawn_detached;
 use veilid_core::tools::stop_token::StopToken;
 use veilid_core::{AttachmentState, VeilidStateAttachment, VeilidStateNetwork};
 
 use crate::veilid::UpdateHandler;
+
+/// how often we print network stats
+const NETWORK_STATS_INTERVAL: Duration = Duration::from_secs(5);
 
 /// overview of network status
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -112,4 +117,32 @@ pub(crate) fn watch_network_state(
     });
 
     rx
+}
+
+/// logs the node's network stats periodically until `stop`.
+pub(crate) fn log_network_stats(mut state: watch::Receiver<NetworkState>, mut stop: StopToken) {
+    spawn_detached("log_network_stats", async move {
+        let mut tick = tokio::time::interval(NETWORK_STATS_INTERVAL);
+        tick.tick().await;
+        loop {
+            tokio::select! {
+                () = &mut stop => break,
+                _ = tick.tick() => {}
+            }
+            let state = state.borrow_and_update().clone();
+            tracing::info!(
+                state = %state.state,
+                online = state.online,
+                peers = state.peer_count,
+                down = %format_rate(state.bps_down),
+                up = %format_rate(state.bps_up),
+                "network stats"
+            );
+        }
+    });
+}
+
+/// human-readable bytes per second.
+fn format_rate(bytes_per_sec: u64) -> String {
+    format!("{}/s", veilid_core::tools::human_byte_count(bytes_per_sec))
 }

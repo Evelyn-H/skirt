@@ -7,6 +7,7 @@ use veilid_core::tools::spawn_detached;
 
 use crate::{
     keys::Address,
+    quic::QuicError,
     session::{Client, ClientError},
 };
 
@@ -17,6 +18,8 @@ pub enum TunnelError {
     Io(#[from] std::io::Error),
     #[error(transparent)]
     Client(#[from] ClientError),
+    #[error(transparent)]
+    Quic(#[from] QuicError),
 }
 
 /// listens on the given local socket and forwards every connection to `service`.
@@ -42,15 +45,13 @@ pub async fn tunnel(
 }
 
 /// forwards bidirectional traffic between the skirt connection and the local tcp stream
-///
-/// pre-quic: frames are raw bytes. replaced by quic stream reads and writes.
 async fn serve_connection(
     client: Client,
     service: Address,
     stream: TcpStream,
 ) -> Result<(), TunnelError> {
     let session = client.connect(service).await?;
-    let result = super::copy(stream, session.stream()).await;
+    let result = crate::quic::bridge_open(session.connection(), stream).await;
     session.close().await;
     result.map_err(Into::into)
 }

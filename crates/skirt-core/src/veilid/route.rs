@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use veilid_core::{RouteId, VeilidAPIError};
+use veilid_core::{PrivateSpec, RouteId, Sequencing, VeilidAPIError};
 
 use crate::veilid::{Node, NodeError, error::VeilidError};
 
@@ -12,6 +12,13 @@ use crate::veilid::{Node, NodeError, error::VeilidError};
 const ALLOC_ATTEMPTS: u32 = 3;
 /// backoff between allocation attempts.
 const ALLOC_BACKOFF: Duration = Duration::from_millis(500);
+
+/// sequencing for the private routes we allocate.
+/// i.e. routes for for incoming data.
+/// in theory perhaps unordered would be better since we want to give quic full control over retransmission.
+/// but in testing unordered let to far more failures to allocate routes and general stability issues.
+/// and unlike [`crate::session::FRAME_SEQUENCING`] it seemed to only minorly impact the quic RTT.
+pub(crate) const ROUTE_SEQUENCING: Sequencing = Sequencing::PreferOrdered;
 
 /// a route other nodes can use to connect to us
 pub struct OwnedRoute {
@@ -33,11 +40,15 @@ impl OwnedRoute {
     pub async fn alloc(node: &Node) -> Result<Self, VeilidError> {
         let api = node.api();
         let mut attempts = 0;
+        let route_spec = PrivateSpec {
+            sequencing: ROUTE_SEQUENCING,
+            ..Default::default()
+        };
 
         loop {
             attempts += 1;
             let started = std::time::Instant::now();
-            match api.new_private_route().await {
+            match api.new_custom_private_route(route_spec.clone()).await {
                 Ok(route) => {
                     tracing::info!(
                         route = %route.route_id,
@@ -54,10 +65,7 @@ impl OwnedRoute {
                 // and retry when veilid tells us to 😇
                 Err(VeilidAPIError::TryAgain { .. }) if attempts < ALLOC_ATTEMPTS => {
                     tracing::warn!(attempt = attempts, "retrying route allocation");
-                    veilid_core::tools::sleep(
-                        u32::try_from(ALLOC_BACKOFF.as_millis()).expect("invalid backoff time"),
-                    )
-                    .await;
+                    tokio::time::sleep(ALLOC_BACKOFF).await;
                 }
                 // alas...
                 Err(error) => return Err(VeilidError::Allocation { attempts, error }),

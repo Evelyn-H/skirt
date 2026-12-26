@@ -5,18 +5,18 @@
 use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, OnceLock, Weak};
 
 use arc_swap::ArcSwap;
 use bytes::Bytes;
-use tokio::sync::{Notify, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use tokio::sync::{Notify, RwLock, RwLockReadGuard, RwLockWriteGuard, mpsc};
 use veilid_core::tools::parking_lot::Mutex;
 use veilid_core::tools::spawn_detached;
 use veilid_core::{RouteId, VeilidAPIError, VeilidAppCall, VeilidAppMessage, VeilidRouteChange};
 
 use crate::codec::{Codec, CodecError};
 use crate::config::ServiceConfig;
-use crate::session::{FRAME_QUEUE_SIZE, SessionError, SessionId, Stream};
+use crate::session::{FRAME_QUEUE_SIZE, Link, SessionError, SessionId};
 use crate::spawn_fallible;
 use crate::veilid::dht::ServiceWriter;
 use crate::veilid::error::VeilidError;
@@ -24,17 +24,18 @@ use crate::veilid::{Node, UpdateHandler};
 use crate::wire::{Message, RejectionReason, Reply, Request};
 
 /// the per-session handler, spawned for each accepted session.
-type ServiceHandler = Arc<dyn Fn(Stream) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
+type ServiceHandler =
+    Arc<dyn Fn(quinn::Connection) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
 
-/// wraps a `Fn(Stream) -> Fut` handler into the stored [`ServiceHandler`] form.
+/// wraps a `Fn(quinn::Connection) -> Fut` handler into the stored [`ServiceHandler`] form.
 fn wrap_handler<F, Fut, E>(handler: F) -> ServiceHandler
 where
-    F: Fn(Stream) -> Fut + Send + Sync + 'static,
+    F: Fn(quinn::Connection) -> Fut + Send + Sync + 'static,
     Fut: Future<Output = Result<(), E>> + Send + 'static,
     E: std::fmt::Display,
 {
-    Arc::new(move |stream| {
-        let fut = handler(stream);
+    Arc::new(move |conn| {
+        let fut = handler(conn);
         Box::pin(async move {
             if let Err(e) = fut.await {
                 tracing::warn!(error = %e, "error in service handler");
@@ -96,7 +97,7 @@ impl Server {
     /// or `Some(config)` to load an existing service record
     pub fn register_service<F, Fut, E>(&self, handler: F, config: Option<ServiceConfig>)
     where
-        F: Fn(Stream) -> Fut + Send + Sync + 'static,
+        F: Fn(quinn::Connection) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<(), E>> + Send + 'static,
         E: std::fmt::Display,
     {
@@ -128,13 +129,28 @@ impl Server {
     }
 
     /// spawns a new handler task for a session and cleans up when it's done.
-    fn spawn_session(&self, stream: Stream, handler: &ServiceHandler) {
-        let id = stream.id().clone();
-        let fut = handler(stream.clone());
+    fn spawn_session(
+        &self,
+        link: Link,
+        handler: &ServiceHandler,
+        connection: Arc<OnceLock<quinn::Connection>>,
+    ) {
+        let id = link.id().clone();
+        let handler = Arc::clone(handler);
         let server = self.clone();
         spawn_detached("session", async move {
-            fut.await;
-            stream.goodbye().await;
+            let conn = match link.accept().await {
+                Ok(conn) => conn,
+                Err(e) => {
+                    tracing::warn!(error = %e, "quic accept failed");
+                    server.forget(&id).await;
+                    return;
+                }
+            };
+            connection.set(conn.clone()).expect("conn set once");
+            handler(conn.clone()).await;
+            conn.close(0u32.into(), b"");
+            link.goodbye().await;
             server.forget(&id).await;
         });
     }
@@ -173,12 +189,18 @@ impl Server {
                 id,
                 target,
                 incoming,
+                connection,
             } => {
+                let link = match Link::server(&self.inner.node, id.clone(), target, incoming) {
+                    Ok(link) => link,
+                    Err(e) => {
+                        tracing::error!(error = %e, "could not create quic endpoint");
+                        self.forget(&id).await;
+                        return rejected(RejectionReason::Unknown);
+                    }
+                };
                 // spawn a new session handler for new sessions only
-                self.spawn_session(
-                    Stream::new(self.inner.node.clone(), id.clone(), target, incoming),
-                    &handler,
-                );
+                self.spawn_session(link, &handler, connection);
                 Reply::Welcome {
                     session: id.as_bytes().clone(),
                 }
@@ -367,8 +389,10 @@ impl UpdateHandler for Handler {
 struct ServerSession {
     /// swappable destination route.
     target: Arc<ArcSwap<RouteId>>,
+    /// quic connection, once the handshake is done.
+    connection: Arc<OnceLock<quinn::Connection>>,
     /// incoming frames for this session.
-    incoming: flume::Sender<Bytes>,
+    incoming: mpsc::Sender<Bytes>,
 }
 
 enum SessionAccepted {
@@ -376,7 +400,8 @@ enum SessionAccepted {
     New {
         id: SessionId,
         target: Arc<ArcSwap<RouteId>>,
-        incoming: flume::Receiver<Bytes>,
+        connection: Arc<OnceLock<quinn::Connection>>,
+        incoming: mpsc::Receiver<Bytes>,
     },
     /// this client route already has a session.
     Existing(SessionId),
@@ -419,7 +444,8 @@ impl SessionTable {
 
         let session_id = SessionId::random();
         let target = Arc::new(ArcSwap::from_pointee(client_route.clone()));
-        let (incoming, frames) = flume::bounded(FRAME_QUEUE_SIZE);
+        let connection = Arc::new(OnceLock::new());
+        let (incoming, frames) = mpsc::channel(FRAME_QUEUE_SIZE);
         inner
             .by_client_route
             .insert(client_route, session_id.clone());
@@ -427,12 +453,14 @@ impl SessionTable {
             session_id.clone(),
             ServerSession {
                 target: Arc::clone(&target),
+                connection: Arc::clone(&connection),
                 incoming,
             },
         );
         SessionAccepted::New {
             id: session_id,
             target,
+            connection,
             incoming: frames,
         }
     }
@@ -471,6 +499,10 @@ impl SessionTable {
             inner
                 .by_client_route
                 .remove(session.target.load_full().as_ref());
+            // and c;lose the quic connection if there is one
+            if let Some(connection) = session.connection.get().cloned() {
+                connection.close(0u32.into(), b"");
+            }
         }
     }
 
@@ -538,7 +570,10 @@ mod tests {
     #[tokio::test]
     async fn frames_reach_the_queue() {
         let sessions = SessionTable::new();
-        let SessionAccepted::New { id, incoming, .. } = sessions.accept(route(1)).await else {
+        let SessionAccepted::New {
+            id, mut incoming, ..
+        } = sessions.accept(route(1)).await
+        else {
             panic!("expected a new session");
         };
         assert!(sessions.deliver(&id, Bytes::from_static(b"frame")).await);

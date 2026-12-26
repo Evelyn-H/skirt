@@ -9,7 +9,7 @@ use veilid_core::{
     Crypto, CryptoKind, CryptoSystemGuard, RoutingContext, VeilidAPI, VeilidComponentGuard,
 };
 
-use crate::veilid::network::{NetworkWatcher, watch_network_state};
+use crate::veilid::network::{NetworkWatcher, log_network_stats, watch_network_state};
 use crate::veilid::{HandlerChain, NetworkState, UpdateDispatch, UpdateHandler, UpdateLogger};
 
 /// global api reference so we can use it in the crypto helper below
@@ -88,10 +88,13 @@ impl Node {
             network.subscribe_network(),
             stop.token(),
         );
+        // background task to periodically log said stats
+        log_network_stats(state.clone(), stop.token());
+        // and the handlers
         handlers.add(network);
         handlers.add(UpdateLogger);
 
-        // start the background task once the handlers are configured
+        // start the update dispatch task once the handlers are configured
         dispatch.spawn(stop.token());
 
         //  and finally put it all together
@@ -139,12 +142,18 @@ impl Node {
 
     /// veilid routing context for doing network ops
     pub fn routing_context(&self) -> Result<RoutingContext, NodeError> {
-        // unordered where the transport allows it: the layer above (quic)
-        // handles ordering and retransmission, so don't pay for a second time
+        self.0.api.routing_context().map_err(|_| NodeError::Closed)
+    }
+
+    /// veilid routing context with a given sequencing preference
+    pub fn routing_context_with(
+        &self,
+        sequencing: veilid_core::Sequencing,
+    ) -> Result<RoutingContext, NodeError> {
         self.0
             .api
             .routing_context()
-            .map(|context| context.with_sequencing(veilid_core::Sequencing::PreferUnordered))
+            .map(|context| context.with_sequencing(sequencing))
             .map_err(|_| NodeError::Closed)
     }
 

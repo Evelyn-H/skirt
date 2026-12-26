@@ -1,14 +1,19 @@
 mod client;
+mod link;
 mod server;
-mod stream;
 
 use bytes::Bytes;
 pub use client::{Client, ClientError, ClientSession};
+pub use link::FRAME_SEQUENCING;
+pub(crate) use link::Link;
 pub use server::{Server, ServerError};
-pub use stream::Stream;
 
-/// max number of frames for the frame flume channel.
-const FRAME_QUEUE_SIZE: usize = 1024;
+/// max number of queued incoming frames.
+/// with a packet size of ~32KiB this ends up being ~2MiB
+const FRAME_QUEUE_SIZE: usize = 64;
+
+/// max number queued outgoing frames.
+const OUTBOUND_QUEUE_SIZE: usize = 64;
 
 /// length of a session id, in bytes.
 /// the exact length doesn't actually matter too much here

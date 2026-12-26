@@ -1,10 +1,11 @@
 //! the client side of a skirt session.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, OnceLock, Weak};
 
 use arc_swap::ArcSwap;
 use bytes::Bytes;
+use tokio::sync::mpsc;
 use veilid_core::tools::parking_lot::RwLock;
 use veilid_core::tools::spawn::spawn_detached;
 use veilid_core::{
@@ -13,7 +14,8 @@ use veilid_core::{
 
 use crate::codec::Codec;
 use crate::keys::Address;
-use crate::session::{FRAME_QUEUE_SIZE, SessionError, SessionId, Stream};
+use crate::quic::QuicError;
+use crate::session::{FRAME_QUEUE_SIZE, Link, SessionError, SessionId};
 use crate::veilid::dht::ServiceReader;
 use crate::veilid::error::VeilidError;
 use crate::veilid::route::OwnedRoute;
@@ -46,8 +48,11 @@ struct ActiveSession {
     remote_route: Arc<ArcSwap<RouteId>>,
     /// currently active local route
     local_route: OwnedRoute,
+    /// the quic connection, once the handshake completes. closed when the
+    /// session is removed.
+    connection: OnceLock<quinn::Connection>,
     // channel sender for bytes coming from the server
-    incoming: flume::Sender<Bytes>,
+    incoming: mpsc::Sender<Bytes>,
 }
 
 impl Client {
@@ -95,6 +100,7 @@ impl Client {
         let id = match self.hello(&service_route, &local_route).await {
             Ok(id) => id,
             Err(e) => {
+                tracing::warn!(error = %e, "failed hello call");
                 // make sure we free our local route if we failed to connect
                 local_route.release();
                 // :'(
@@ -104,23 +110,55 @@ impl Client {
 
         let remote_route = Arc::new(ArcSwap::from_pointee(service_route.clone()));
         // create the channel that will hold incoming frames from the service
-        let (incoming, receiver) = flume::bounded(FRAME_QUEUE_SIZE);
+        let (incoming, receiver) = mpsc::channel(FRAME_QUEUE_SIZE);
         // <3
+        // inserted before the handshake to ensure frames can actually arrive.
         self.inner.sessions.write().insert(
             id.clone(),
             ActiveSession {
                 address,
                 remote_route: remote_route.clone(),
                 local_route,
+                connection: OnceLock::new(),
                 incoming,
             },
         );
+        let link = match Link::client(&self.inner.node, id.clone(), remote_route.clone(), receiver)
+        {
+            Ok(link) => link,
+            Err(e) => {
+                tracing::warn!(error = %e, "failed client quic intialisation");
+                // could not set up quic: free our local route
+                self.goodbye(&id);
+                return Err(e.into());
+            }
+        };
+        let connection = match link.connect().await {
+            Ok(connection) => connection,
+            Err(e) => {
+                tracing::warn!(error = %e, "failed client quic handshake");
+                // handshake failed: free our local route
+                self.goodbye(&id);
+                return Err(e.into());
+            }
+        };
+        // record the connection so goodbye can close it
+        let live = self.inner.sessions.write();
+        let Some(session) = live.get(&id) else {
+            tracing::warn!("session gone before quic handshake completed");
+            // the session was torn down while the handshake was in flight
+            drop(live);
+            connection.close(0u32.into(), b"");
+            return Err(SessionError::NoRoute.into());
+        };
+        let _ = session.connection.set(connection.clone());
+        drop(live);
         tracing::info!(session = ?id.as_bytes(), "session established");
 
-        let stream = Stream::new(self.inner.node.clone(), id, remote_route.clone(), receiver);
         Ok(ClientSession {
             client: self.clone(),
-            stream,
+            link,
+            connection,
         })
     }
 
@@ -154,6 +192,9 @@ impl Client {
             tracing::debug!("session already gone");
             return;
         };
+        if let Some(connection) = live.connection.get() {
+            connection.close(0u32.into(), b"");
+        }
         spawn_detached("client_route_release", async move {
             live.local_route.release();
             tracing::debug!("local route released");
@@ -261,20 +302,21 @@ impl Client {
 #[derive(Clone)]
 pub struct ClientSession {
     client: Client,
-    stream: Stream,
+    link: Link,
+    connection: quinn::Connection,
 }
 
 impl ClientSession {
-    pub fn stream(&self) -> &Stream {
-        &self.stream
+    pub fn connection(&self) -> &quinn::Connection {
+        &self.connection
     }
 
     pub async fn close(self) {
         // this looks silly.
         // it feels a tad gross to have a reference to the client in here to begin with.
         // well, maybe some day we can rethink this
-        self.stream.goodbye().await;
-        self.client.goodbye(self.stream.id());
+        self.link.goodbye().await;
+        self.client.goodbye(self.link.id());
     }
 }
 
@@ -392,6 +434,8 @@ pub enum ClientError {
     Veilid(#[from] VeilidError),
     #[error(transparent)]
     Session(#[from] SessionError),
+    #[error(transparent)]
+    Quic(#[from] QuicError),
     #[error("the service refused the session: {0:?}")]
     Rejected(Reply),
 }

@@ -8,11 +8,13 @@ use veilid_core::tools::spawn_detached;
 pub mod codec;
 pub mod config;
 pub mod keys;
-pub mod pipe;
 pub(crate) mod quic;
 pub mod session;
+pub mod tunnel;
 pub mod veilid;
 pub mod wire;
+
+pub use quic::{QuicError, bridge_accept, bridge_open};
 
 /// spawns a named task with an error callback in case of failure
 /// (thin wrapper around [`veilid_core::tools::spawn_detached`])

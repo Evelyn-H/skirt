@@ -15,42 +15,33 @@ use veilid_core::tools::parking_lot::Mutex;
 
 use crate::quic::{FAKE_ADDRESS, poller::ReservePoller};
 
-/// a virtual udp socket:
-/// quinn hands us datagrams to send, we hand them to veilid as `app_message`s,
-/// and received `app_message`s are passed back to quinn.
+/// a virtual udp socket, implements [`AsyncUdpSocket`]
 #[derive(Debug)]
-pub(crate) struct VeilidSocket {
+pub(crate) struct AbstractSocket {
     /// quic -> veilid.
     outbound: Arc<mpsc::Sender<Bytes>>,
     /// veilid -> quic.
     inbound: Mutex<mpsc::Receiver<Bytes>>,
 }
 
-impl VeilidSocket {
-    /// - `outbound`: how many packets quinn may queue for veilid.
-    /// - `inbound`: how many received packets may queue for quinn.
-    ///
-    /// returns the socket plus the session-facing ends:
-    /// the outbound receiver to drain to veilid,
-    /// and the inbound sender to feed received datagrams into.
-    pub(crate) fn channel(
+impl AbstractSocket {
+    /// constructs a new abstract socket that
+    pub(crate) fn new(
+        inbound: mpsc::Receiver<Bytes>,
         outbound: usize,
-        inbound: usize,
-    ) -> (Self, mpsc::Receiver<Bytes>, mpsc::Sender<Bytes>) {
+    ) -> (Self, mpsc::Receiver<Bytes>) {
         let (out_tx, out_rx) = mpsc::channel(outbound);
-        let (in_tx, in_rx) = mpsc::channel(inbound);
         (
             Self {
                 outbound: Arc::new(out_tx),
-                inbound: Mutex::new(in_rx),
+                inbound: Mutex::new(inbound),
             },
             out_rx,
-            in_tx,
         )
     }
 }
 
-impl AsyncUdpSocket for VeilidSocket {
+impl AsyncUdpSocket for AbstractSocket {
     fn create_io_poller(self: Arc<Self>) -> Pin<Box<dyn UdpPoller>> {
         Box::pin(ReservePoller::new(Arc::clone(&self.outbound)))
     }
@@ -90,7 +81,7 @@ impl AsyncUdpSocket for VeilidSocket {
                     return if n > 0 {
                         Poll::Ready(Ok(n))
                     } else {
-                        Poll::Ready(Err(io::ErrorKind::BrokenPipe.into()))
+                        Poll::Pending
                     };
                 }
                 Poll::Pending => break,
@@ -107,8 +98,9 @@ impl AsyncUdpSocket for VeilidSocket {
         Ok(FAKE_ADDRESS)
     }
 
-    /// tells quinn not to do path mtu discovery, we use a fixed MTU
+    /// veilid delivers each `app_message` whole or not at all,
+    /// so from quinn's perspective datagrams never arrive partial.
     fn may_fragment(&self) -> bool {
-        true
+        false
     }
 }

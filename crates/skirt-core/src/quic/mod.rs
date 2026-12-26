@@ -13,14 +13,21 @@ use std::{
 };
 
 use quinn::{Endpoint, rustls};
+use tokio::net::TcpStream;
 
-use crate::quic::socket::VeilidSocket;
+pub(crate) use crate::quic::socket::AbstractSocket;
 
 /// datagram size.
-/// veilid can handle 32KiB in `app_message`s, but it does so by fragmenting the message on the wire.
-/// this means that any lost fragment becomes amplified due to the reassembly on veilid's side.
-/// to avoid that we'll limit the MTU here to a save upper boundary of usual UDP traffic.
-const MTU: u16 = 1200;
+/// veilid's limit for `app_message`s is 32KiB.
+/// we add some headroom for our own header and then some.
+/// veilid fragments this into smaller packets on the wire,
+/// so this amplifies loss somewhat, but in practice this turns out to be much faster
+/// than trying to stay around 1200 to avoid veilid fragmenting it.
+const MTU: u16 = 30 * 1024;
+
+/// MTU floor and fallback after a black hole.
+/// this must stay under 16383 to keep quic happy.
+const MIN_MTU: u16 = 1200;
 
 /// quinn wants a `SocketAddr` because it's not exactly built for what we're doing here.
 /// so i suppose we'll give it one. tho it's not actually used for the routing or anything.
@@ -33,6 +40,9 @@ const FAKE_ADDRESS: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 0
 /// only here because tls needs a server name. the client accepts any cert.
 const SERVER_NAME: &str = "server.skirt";
 
+/// how often we log quic stats for each active connection.
+const QUIC_STATS_INTERVAL: Duration = Duration::from_secs(5);
+
 /// quinn endpoint config
 fn endpoint_config() -> quinn::EndpointConfig {
     let mut config = quinn::EndpointConfig::default();
@@ -43,29 +53,39 @@ fn endpoint_config() -> quinn::EndpointConfig {
 }
 
 /// quinn transport config tuned for veilid's overlay:
-/// fixed small mtu, a slower, initial rtt, keepalive, longer idle timeout, modest windows.
 fn transport_config() -> quinn::TransportConfig {
+    // cubic congestion controller (default) with the initial window scaled to the mtu.
+    // quinn's default is smaller than one mtu-sized acket and hangs the first transmit.
+    let mut cubic = quinn::congestion::CubicConfig::default();
+    cubic.initial_window((10 * u64::from(MTU)).min((2 * u64::from(MTU)).max(14720)));
+    // mtu discovery bounded by our set MTU
+    let mut mtud = quinn::MtuDiscoveryConfig::default();
+    mtud.upper_bound(MTU);
+    // and put it all together...
     let mut config = quinn::TransportConfig::default();
     config
         .initial_mtu(MTU)
-        .min_mtu(MTU)
-        .mtu_discovery_config(None)
-        .initial_rtt(Duration::from_secs(1))
+        .min_mtu(MIN_MTU)
+        .mtu_discovery_config(Some(mtud))
+        .initial_rtt(Duration::from_millis(500))
         .keep_alive_interval(Some(Duration::from_secs(15)))
         .max_idle_timeout(Some(
             Duration::from_secs(120)
                 .try_into()
                 .expect("valid idle timeout"),
         ))
+        // 1 MiB per stream, 2 MiB per connection so one stream doesn't consume the whole buffer.
         .stream_receive_window(quinn::VarInt::from_u32(1 << 20))
-        .receive_window(quinn::VarInt::from_u32(4 << 20))
-        .send_window(4 << 20);
+        .receive_window(quinn::VarInt::from_u32(2 << 20))
+        // 2 MiB send buffer
+        .send_window(2 << 20)
+        .congestion_controller_factory(Arc::new(cubic));
     config
 }
 
-/// constructs a quinn endpoint for a given `VeilidSocket`
+/// constructs a quinn endpoint for a given [`AbstractSocket`]
 fn endpoint(
-    socket: VeilidSocket,
+    socket: AbstractSocket,
     server: Option<quinn::ServerConfig>,
 ) -> Result<Endpoint, QuicError> {
     Ok(Endpoint::new_with_abstract_socket(
@@ -77,7 +97,7 @@ fn endpoint(
 }
 
 /// constructs a quinn server endpoint over a veilid socket.
-pub(crate) fn server_endpoint(socket: VeilidSocket) -> Result<Endpoint, QuicError> {
+pub(crate) fn server_endpoint(socket: AbstractSocket) -> Result<Endpoint, QuicError> {
     endpoint(
         socket,
         Some(tls::server_config(Arc::new(transport_config()))?),
@@ -85,7 +105,7 @@ pub(crate) fn server_endpoint(socket: VeilidSocket) -> Result<Endpoint, QuicErro
 }
 
 /// constructs a quinn client endpoint over a veilid socket.
-pub(crate) fn client_endpoint(socket: VeilidSocket) -> Result<Endpoint, QuicError> {
+pub(crate) fn client_endpoint(socket: AbstractSocket) -> Result<Endpoint, QuicError> {
     let mut endpoint = endpoint(socket, None)?;
     endpoint.set_default_client_config(tls::client_config(Arc::new(transport_config()))?);
     Ok(endpoint)
@@ -96,9 +116,66 @@ pub(crate) fn connect(endpoint: &Endpoint) -> Result<quinn::Connecting, QuicErro
     Ok(endpoint.connect(FAKE_ADDRESS, SERVER_NAME)?)
 }
 
+/// opens a bidirectional stream and copies bytes between it and the local socket.
+pub async fn bridge_open(conn: &quinn::Connection, local: TcpStream) -> Result<(), QuicError> {
+    let (send, recv) = conn.open_bi().await?;
+    copy(conn, local, send, recv).await
+}
+
+/// accepts a bidirectional stream and copies bytes between it and the local socket.
+pub async fn bridge_accept(conn: &quinn::Connection, local: TcpStream) -> Result<(), QuicError> {
+    let (send, recv) = conn.accept_bi().await?;
+    copy(conn, local, send, recv).await
+}
+
+async fn copy(
+    conn: &quinn::Connection,
+    mut local: TcpStream,
+    send: quinn::SendStream,
+    recv: quinn::RecvStream,
+) -> Result<(), QuicError> {
+    let stats = log_stats(conn);
+    let mut stream = tokio::io::join(recv, send);
+    let result = tokio::io::copy_bidirectional(&mut local, &mut stream).await;
+    stats.abort();
+    result?;
+    Ok(())
+}
+
+/// logs connection stats periodically while the bridge runs.
+fn log_stats(conn: &quinn::Connection) -> tokio::task::JoinHandle<()> {
+    let conn = conn.clone();
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(QUIC_STATS_INTERVAL);
+        tick.tick().await;
+        loop {
+            tick.tick().await;
+            let stats = conn.stats();
+            tracing::info!(
+                rtt_ms = stats.path.rtt.as_millis(),
+                cwnd = stats.path.cwnd,
+                mtu = stats.path.current_mtu,
+                sent = stats.path.sent_packets,
+                lost = stats.path.lost_packets,
+                lost_bytes = stats.path.lost_bytes,
+                congestion = stats.path.congestion_events,
+                tx_bytes = stats.udp_tx.bytes,
+                rx_bytes = stats.udp_rx.bytes,
+                "quic stats"
+            );
+        }
+    })
+}
+
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
-pub(crate) enum QuicError {
+pub enum QuicError {
+    #[error(transparent)]
+    Node(#[from] crate::veilid::NodeError),
+    #[error(transparent)]
+    Connection(#[from] quinn::ConnectionError),
+    #[error("the quic endpoint was closed")]
+    Closed,
     #[error(transparent)]
     Connect(#[from] quinn::ConnectError),
     #[error("could not generate a self-signed certificate: {0}")]
@@ -133,8 +210,10 @@ mod tests {
     }
 
     fn linked() -> (Endpoint, Endpoint) {
-        let (server_socket, server_out, server_in) = VeilidSocket::channel(64, 64);
-        let (client_socket, client_out, client_in) = VeilidSocket::channel(64, 64);
+        let (server_in, server_in_rx) = mpsc::channel(64);
+        let (server_socket, server_out) = AbstractSocket::new(server_in_rx, 64);
+        let (client_in, client_in_rx) = mpsc::channel(64);
+        let (client_socket, client_out) = AbstractSocket::new(client_in_rx, 64);
         tokio::spawn(relay(client_out, server_in));
         tokio::spawn(relay(server_out, client_in));
         (
@@ -238,7 +317,8 @@ mod tests {
 
     #[tokio::test]
     async fn poller_waits_for_a_slot_and_is_woken() {
-        let (socket, mut outbound, _inbound) = VeilidSocket::channel(1, 1);
+        let (_inbound, inbound_rx) = mpsc::channel(1);
+        let (socket, mut outbound) = AbstractSocket::new(inbound_rx, 1);
         let socket = Arc::new(socket);
 
         let payload = [7u8; 8];
