@@ -6,13 +6,14 @@
 use bytes::Bytes;
 use serde::{Deserialize, Serialize};
 use veilid_core::tools::parking_lot::RwLock;
-use veilid_core::{DHTSchema, KeyPair, ValueData};
+use veilid_core::{DHTSchema, KeyPair, VeilidAPIError};
 
 use crate::codec;
 use crate::config::ServiceConfig;
 use crate::keys::{Address, CRYPTO_KIND};
 use crate::veilid::Node;
 use crate::veilid::error::VeilidError;
+use crate::veilid::retry::{RetryPolicy, with_retry};
 use crate::veilid::route::OwnedRoute;
 
 /// subkeys per service record.
@@ -57,9 +58,11 @@ impl ServiceWriter {
         let address = Address::from_veilid(bare);
         context.close_dht_record(descriptor.key()).await?;
         // reopen without the default encryption key
-        let _ = context
-            .open_dht_record(address.to_veilid(), Some(owner.clone()), None)
-            .await?;
+        let key = address.to_veilid();
+        let _ = with_retry("open service record", RetryPolicy::DHT, || {
+            context.open_dht_record(key.clone(), Some(owner.clone()), None)
+        })
+        .await?;
 
         tracing::info!(address = %address, "new service record created");
         Self::with_route(node, address, owner).await
@@ -68,13 +71,12 @@ impl ServiceWriter {
     /// opens an existing service record
     pub async fn open(node: &Node, config: &ServiceConfig) -> Result<Self, VeilidError> {
         let context = node.routing_context()?;
-        let _ = context
-            .open_dht_record(
-                config.address().to_veilid(),
-                Some(config.keypair().to_veilid()),
-                None,
-            )
-            .await?;
+        let key = config.address().to_veilid();
+        let owner = config.keypair().to_veilid();
+        let _ = with_retry("open service record", RetryPolicy::DHT, || {
+            context.open_dht_record(key.clone(), Some(owner.clone()), None)
+        })
+        .await?;
         tracing::info!(address = %config.address(), "record opened");
         Self::with_route(node, config.address().clone(), config.keypair().to_veilid()).await
     }
@@ -113,29 +115,35 @@ impl ServiceWriter {
             blob: Bytes::copy_from_slice(blob),
         };
         let payload = codec::encode(&published_route)?;
-        let result = self
-            .node
-            .routing_context()?
-            .set_dht_value(
-                self.address.to_veilid(),
-                subkey,
-                payload,
-                Some(veilid_core::SetDHTValueOptions {
-                    // `allow_offline: false` to ensure we don't falsely assume
-                    // the value has been written to the network when it hasn't
-                    allow_offline: Some(veilid_core::AllowOffline(false)),
-                    ..Default::default()
-                }),
-            )
-            .await?;
-
-        match result {
-            None => {
-                tracing::info!(record = %self.address, subkey, "route published");
-                Ok(())
+        let context = self.node.routing_context()?;
+        let key = self.address.to_veilid();
+        with_retry("publish service route", RetryPolicy::DHT, || {
+            let context = &context;
+            let key = key.clone();
+            let payload = payload.clone();
+            async move {
+                let result = context
+                    .set_dht_value(
+                        key,
+                        subkey,
+                        payload,
+                        Some(veilid_core::SetDHTValueOptions {
+                            // `allow_offline: false` to ensure we don't falsely assume
+                            // the value has been written to the network when it hasn't
+                            allow_offline: Some(veilid_core::AllowOffline(false)),
+                            ..Default::default()
+                        }),
+                    )
+                    .await?;
+                match result {
+                    None => Ok(()),
+                    Some(_) => Err(VeilidAPIError::try_again("lost write race")),
+                }
             }
-            Some(_) => Err(VeilidError::LostWrite(subkey)),
-        }
+        })
+        .await?;
+        tracing::info!(record = %self.address, subkey, "route published");
+        Ok(())
     }
 
     pub fn address(&self) -> &Address {
@@ -159,12 +167,12 @@ impl ServiceReader {
     /// any watch updates will come in through the veilid update events
     pub async fn open(node: &Node, address: Address) -> Result<Self, VeilidError> {
         let context = node.routing_context()?;
-        let _ = context
-            .open_dht_record(address.to_veilid(), None, None)
-            .await?;
-        context
-            .watch_dht_values(address.to_veilid(), None, None, None)
-            .await?;
+        let key = address.to_veilid();
+        let _ = with_retry("open service record", RetryPolicy::DHT, || {
+            context.open_dht_record(key.clone(), None, None)
+        })
+        .await?;
+        context.watch_dht_values(key, None, None, None).await?;
         tracing::info!(address = %address, "service record opened and watched");
         Ok(Self {
             node: node.clone(),
@@ -179,12 +187,26 @@ impl ServiceReader {
     /// imports the currently published route
     /// since we've always got a watch this should be live(ish)
     pub async fn import(&self) -> Result<veilid_core::RouteId, VeilidError> {
-        let value: Option<ValueData> = self
-            .node
-            .routing_context()?
-            .get_dht_value(self.address.to_veilid(), ROUTE_SUBKEY, false)
-            .await?;
-        let value = value.ok_or(VeilidError::Empty(ROUTE_SUBKEY))?;
+        let context = self.node.routing_context()?;
+        let key = self.address.to_veilid();
+        // we retry the read when the subkey is empty,
+        // it's not an error from veilid's perspective.
+        // but we always expect there to be some data.
+        // a lack thereof likely mean's we're in a race so retrying makes sense
+        let value = with_retry("read service route", RetryPolicy::DHT, || {
+            let context = &context;
+            let key = key.clone();
+            async move {
+                match context.get_dht_value(key, ROUTE_SUBKEY, false).await? {
+                    Some(value) => Ok(value),
+                    // lil janky to falsely construct a `VeilidAPIError` here,
+                    // but it makes it play nice with the retry code and
+                    // makes sure we've got a sensible error message after failure
+                    None => Err(VeilidAPIError::try_again("route subkey is empty")),
+                }
+            }
+        })
+        .await?;
         let published: PublishedRoute = codec::decode(value.data())?;
         Ok(self.node.import_route(&published.blob)?)
     }

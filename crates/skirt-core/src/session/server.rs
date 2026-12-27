@@ -207,16 +207,18 @@ impl Server {
         self.inner.sessions.close(id);
     }
 
+    /// finds the running service for a given route (if there is one)
+    fn service_by_route(&self, route: &RouteId) -> Option<(Arc<ServiceWriter>, ServiceHandler)> {
+        let services = self.inner.services.read();
+        services
+            .iter()
+            .find(|s| s.writer.route_id() == *route)
+            .map(|s| (Arc::clone(&s.writer), s.handler.clone()))
+    }
+
     fn accept(&self, service_route: &RouteId, route: &Bytes) -> Reply {
         // figure out which server this request is for based on the route it was sent over
-        let handler = {
-            let services = self.inner.services.read();
-            services
-                .iter()
-                .find(|s| s.writer.route_id() == *service_route)
-                .map(|s| s.handler.clone())
-        };
-        let Some(handler) = handler else {
+        let Some((_, handler)) = self.service_by_route(service_route) else {
             tracing::debug!(route = %service_route, "received hello for an unknown service route");
             return rejected(RejectionReason::NotReady);
         };
@@ -294,26 +296,11 @@ impl Server {
     }
 
     /// allocate and publish a new route to replace an old (dead) one
-    async fn rotate(&self, old: RouteId) {
-        // scoped lock to avoid holding it acrtoss the slow route rotation call
-        let writer = {
-            let services = self.inner.services.read();
-            services
-                .iter()
-                .find(|s| s.writer.route_id() == old)
-                .map(|s| Arc::clone(&s.writer))
-        };
-        let Some(writer) = writer else {
-            tracing::warn!(route = %old, "tried to rotate nonexistent route");
-            return;
-        };
+    async fn rotate(&self, old: RouteId, writer: Arc<ServiceWriter>) {
         // and then actually rotate
         match writer.rotate().await {
             Ok(()) => tracing::info!(old = %old, new = %writer.route_id(), "service route rotated"),
-            Err(e) => {
-                // TODO: add a retry mechanism here. currently this will never recover
-                tracing::error!(error = %e, route = %old, "service route rotate failed");
-            }
+            Err(e) => tracing::error!(error = %e, route = %old, "service route rotate failed"),
         }
     }
 }
@@ -405,6 +392,9 @@ impl UpdateHandler for Handler {
         };
         // one of our service routes died: rotate it
         for route in &change.dead_routes {
+            let Some((writer, _)) = server.service_by_route(route) else {
+                continue;
+            };
             tracing::info!(
                 route = ?route,
                 "route died, rotating..."
@@ -412,7 +402,7 @@ impl UpdateHandler for Handler {
             let server = server.clone();
             let route = route.clone();
             spawn_detached("service_route_rotate", async move {
-                server.rotate(route).await;
+                server.rotate(route, writer).await;
             });
         }
 

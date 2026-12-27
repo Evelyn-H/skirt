@@ -2,16 +2,11 @@
 //!
 //! a veilid private route is one-way. it's a route *to* whoever allocated it.
 
-use std::time::Duration;
+use veilid_core::{PrivateSpec, RouteId, Sequencing};
 
-use veilid_core::{PrivateSpec, RouteId, Sequencing, VeilidAPIError};
-
-use crate::veilid::{Node, NodeError, error::VeilidError};
-
-/// total allocation before giving up.
-const ALLOC_ATTEMPTS: u32 = 3;
-/// backoff between allocation attempts.
-const ALLOC_BACKOFF: Duration = Duration::from_millis(500);
+use crate::veilid::Node;
+use crate::veilid::error::VeilidError;
+use crate::veilid::retry::{RetryPolicy, with_retry};
 
 /// sequencing for the private routes we allocate.
 /// i.e. routes for for incoming data.
@@ -39,40 +34,25 @@ impl OwnedRoute {
     /// allocates a new route, retrying on failure
     /// (this can take a hot second sometimes, even on the happy path)
     pub async fn alloc(node: &Node) -> Result<Self, VeilidError> {
-        let api = node.api();
-        let mut attempts = 0;
         let route_spec = PrivateSpec {
             sequencing: ROUTE_SEQUENCING,
             ..Default::default()
         };
-
-        loop {
-            attempts += 1;
-            let started = std::time::Instant::now();
-            match api.new_custom_private_route(route_spec.clone()).await {
-                Ok(route) => {
-                    tracing::info!(
-                        route = %route.route_id,
-                        elapsed_ms = started.elapsed().as_millis(),
-                        "new private route allocated"
-                    );
-                    return Ok(Self {
-                        node: node.clone(),
-                        id: route.route_id,
-                        blob: route.blob,
-                    });
-                }
-                // error cases where there's no point in retrying
-                Err(VeilidAPIError::NotInitialized) => return Err(NodeError::Closed.into()),
-                // and retry when veilid tells us to 😇
-                Err(VeilidAPIError::TryAgain { .. }) if attempts < ALLOC_ATTEMPTS => {
-                    tracing::warn!(attempt = attempts, "retrying route allocation");
-                    tokio::time::sleep(ALLOC_BACKOFF).await;
-                }
-                // alas...
-                Err(error) => return Err(VeilidError::Allocation { attempts, error }),
-            }
-        }
+        let started = std::time::Instant::now();
+        let route = with_retry("route allocation", RetryPolicy::ALLOC, || {
+            node.api().new_custom_private_route(route_spec.clone())
+        })
+        .await?;
+        tracing::info!(
+            route = %route.route_id,
+            elapsed_ms = started.elapsed().as_millis(),
+            "new private route allocated"
+        );
+        Ok(Self {
+            node: node.clone(),
+            id: route.route_id,
+            blob: route.blob,
+        })
     }
 
     pub fn id(&self) -> &RouteId {

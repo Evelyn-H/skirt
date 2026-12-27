@@ -18,6 +18,7 @@ use crate::quic::QuicError;
 use crate::session::{FRAME_QUEUE_SIZE, Link, SessionError, SessionId};
 use crate::veilid::dht::ServiceReader;
 use crate::veilid::error::VeilidError;
+use crate::veilid::retry::{RetryPolicy, with_retry};
 use crate::veilid::route::OwnedRoute;
 use crate::veilid::{Node, NodeError, UpdateHandler};
 use crate::wire::{Message, RejectionReason, Reply, Request};
@@ -168,16 +169,16 @@ impl Client {
     ) -> Result<SessionId, ClientError> {
         let hello = Request::Hello {
             route: Bytes::copy_from_slice(local_route.blob()),
-        };
-        let reply = self
-            .inner
-            .node
-            .routing_context()?
-            .app_call(
+        }
+        .encode()?;
+        let context = self.inner.node.routing_context()?;
+        let reply = with_retry("hello", RetryPolicy::RPC, || {
+            context.app_call(
                 veilid_core::Target::RouteId(service_route.clone()),
-                hello.encode()?,
+                hello.clone(),
             )
-            .await?;
+        })
+        .await?;
         match Reply::decode(&reply)? {
             Reply::Welcome { session } => Ok(SessionId::from_bytes(session)?),
             Reply::Rejected { reason } => {
@@ -246,9 +247,7 @@ impl Client {
         // allocate a new local route
         let route = OwnedRoute::alloc(&self.inner.node).await?;
         // and send it to the remote service
-        if let Err(e) = self.route_update(id, &target, &route).await {
-            return Err(e);
-        }
+        self.route_update(id, &target, &route).await?;
 
         // yay! now update our local route
         let mut sessions = self.inner.sessions.write();
@@ -277,15 +276,14 @@ impl Client {
         }
         .encode()?;
 
-        let reply = self
-            .inner
-            .node
-            .routing_context()?
-            .app_call(
+        let context = self.inner.node.routing_context()?;
+        let reply = with_retry("route update", RetryPolicy::RPC, || {
+            context.app_call(
                 veilid_core::Target::RouteId((*target.load_full()).clone()),
-                request,
+                request.clone(),
             )
-            .await?;
+        })
+        .await?;
 
         match Reply::decode(&reply)? {
             Reply::Ack => Ok(()),
@@ -454,6 +452,12 @@ impl From<VeilidAPIError> for ClientError {
 
 impl From<crate::codec::CodecError> for ClientError {
     fn from(e: crate::codec::CodecError) -> Self {
+        Self::Veilid(e.into())
+    }
+}
+
+impl From<crate::veilid::retry::RetryError> for ClientError {
+    fn from(e: crate::veilid::retry::RetryError) -> Self {
         Self::Veilid(e.into())
     }
 }
