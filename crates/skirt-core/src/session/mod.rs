@@ -6,7 +6,7 @@ use bytes::Bytes;
 pub use client::{Client, ClientError, ClientSession};
 pub use link::FRAME_SEQUENCING;
 pub(crate) use link::Link;
-pub use server::{Server, ServerError};
+pub use server::{Server, ServerError, StartedService};
 
 /// max number of queued incoming frames.
 /// with a packet size of ~32KiB this ends up being ~2MiB

@@ -2,8 +2,8 @@
 
 use std::sync::Arc;
 
+use arc_swap::ArcSwap;
 use veilid_core::UpdateCallback;
-use veilid_core::tools::parking_lot::RwLock;
 use veilid_core::tools::spawn::spawn_detached;
 use veilid_core::tools::stop_token::StopToken;
 use veilid_core::{
@@ -63,11 +63,17 @@ impl<T: UpdateHandler> UpdateHandler for Arc<T> {
 
 /// an ordered sequence of handlers
 /// every handler will see every event
-///
-/// adding more handlers from within a handler will deadlock,
-#[derive(Default)]
 pub struct HandlerChain {
-    handlers: RwLock<Vec<Arc<dyn UpdateHandler + Send + Sync>>>,
+    // handlers in an arcswap to ensure we don't deadlock when adding new handlers from within a handler
+    handlers: ArcSwap<Vec<Arc<dyn UpdateHandler + Send + Sync>>>,
+}
+
+impl Default for HandlerChain {
+    fn default() -> Self {
+        Self {
+            handlers: ArcSwap::from_pointee(Vec::new()),
+        }
+    }
 }
 
 impl HandlerChain {
@@ -76,11 +82,17 @@ impl HandlerChain {
     }
 
     pub fn add<T: UpdateHandler + Send + Sync + 'static>(&self, handler: T) {
-        self.handlers.write().push(Arc::new(handler));
+        let handler: Arc<dyn UpdateHandler + Send + Sync> = Arc::new(handler);
+        // rcu clones the list and retries on contention.
+        self.handlers.rcu(|handlers| {
+            let mut next = (**handlers).clone();
+            next.push(Arc::clone(&handler));
+            next
+        });
     }
 
     fn each(&self, f: impl Fn(&dyn UpdateHandler)) {
-        let handlers = self.handlers.read();
+        let handlers = self.handlers.load();
         for handler in handlers.iter() {
             f(handler.as_ref());
         }

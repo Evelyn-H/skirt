@@ -20,7 +20,7 @@ use crate::veilid::dht::ServiceReader;
 use crate::veilid::error::VeilidError;
 use crate::veilid::route::OwnedRoute;
 use crate::veilid::{Node, NodeError, UpdateHandler};
-use crate::wire::{Message, Reply, Request};
+use crate::wire::{Message, RejectionReason, Reply, Request};
 
 /// skirt client
 ///
@@ -101,8 +101,6 @@ impl Client {
             Ok(id) => id,
             Err(e) => {
                 tracing::warn!(error = %e, "failed hello call");
-                // make sure we free our local route if we failed to connect
-                local_route.release();
                 // :'(
                 return Err(e);
             }
@@ -182,7 +180,10 @@ impl Client {
             .await?;
         match Reply::decode(&reply)? {
             Reply::Welcome { session } => Ok(SessionId::from_bytes(session)?),
-            other => Err(ClientError::Rejected(other)),
+            Reply::Rejected { reason } => {
+                Err(ClientError::Rejected(RejectionReason::from_u16(reason)))
+            }
+            other @ Reply::Ack => Err(ClientError::UnexpectedReply(other)),
         }
     }
 
@@ -195,10 +196,7 @@ impl Client {
         if let Some(connection) = live.connection.get() {
             connection.close(0u32.into(), b"");
         }
-        spawn_detached("client_route_release", async move {
-            live.local_route.release();
-            tracing::debug!("local route released");
-        });
+        drop(live);
     }
 
     /// re-reads a service's published route and updates session.
@@ -249,8 +247,6 @@ impl Client {
         let route = OwnedRoute::alloc(&self.inner.node).await?;
         // and send it to the remote service
         if let Err(e) = self.route_update(id, &target, &route).await {
-            // server rejected us, free the local route
-            route.release();
             return Err(e);
         }
 
@@ -264,7 +260,6 @@ impl Client {
             drop(sessions);
             tracing::error!(session = ?id.as_bytes(), "failed to get write lock while updating local route");
             // sad girl hours
-            route.release();
             Ok(())
         }
     }
@@ -294,7 +289,10 @@ impl Client {
 
         match Reply::decode(&reply)? {
             Reply::Ack => Ok(()),
-            other => Err(ClientError::Rejected(other)),
+            Reply::Rejected { reason } => {
+                Err(ClientError::Rejected(RejectionReason::from_u16(reason)))
+            }
+            other @ Reply::Welcome { .. } => Err(ClientError::UnexpectedReply(other)),
         }
     }
 }
@@ -437,7 +435,9 @@ pub enum ClientError {
     #[error(transparent)]
     Quic(#[from] QuicError),
     #[error("the service refused the session: {0:?}")]
-    Rejected(Reply),
+    Rejected(RejectionReason),
+    #[error("unexpected reply from the service: {0:?}")]
+    UnexpectedReply(Reply),
 }
 
 impl From<NodeError> for ClientError {

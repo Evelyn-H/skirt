@@ -93,10 +93,7 @@ impl ServiceWriter {
             route: RwLock::new(route),
         };
         let blob = writer.route.read().blob().to_vec();
-        if let Err(e) = writer.publish_subkey(ROUTE_SUBKEY, &blob).await {
-            writer.route.into_inner().release();
-            return Err(e);
-        }
+        writer.publish_subkey(ROUTE_SUBKEY, &blob).await?;
         tracing::info!(address = %writer.address, route = %writer.route_id(), "service record ready");
         Ok(writer)
     }
@@ -105,10 +102,7 @@ impl ServiceWriter {
     pub async fn rotate(&self) -> Result<(), VeilidError> {
         let route = OwnedRoute::alloc(&self.node).await?;
         let blob = route.blob().to_vec();
-        if let Err(e) = self.publish_subkey(ROUTE_SUBKEY, &blob).await {
-            route.release();
-            return Err(e);
-        }
+        self.publish_subkey(ROUTE_SUBKEY, &blob).await?;
         *self.route.write() = route;
         Ok(())
     }

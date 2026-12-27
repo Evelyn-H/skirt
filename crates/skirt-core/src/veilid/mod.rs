@@ -2,6 +2,7 @@ pub mod dht;
 pub mod error;
 pub mod network;
 pub mod node;
+pub mod retry;
 pub mod route;
 pub mod updates;
 

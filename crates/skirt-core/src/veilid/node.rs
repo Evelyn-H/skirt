@@ -1,6 +1,7 @@
 //! veilid node management
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use tokio::sync::watch;
@@ -14,6 +15,8 @@ use crate::veilid::{HandlerChain, NetworkState, UpdateDispatch, UpdateHandler, U
 
 /// global api reference so we can use it in the crypto helper below
 static API: OnceLock<VeilidAPI> = OnceLock::new();
+/// to ensure we only have one node per process.
+static RUNNING: AtomicBool = AtomicBool::new(false);
 
 /// run a closure with access to the veilid cryptosystem
 /// this is a shortcut to avoid threading a [`Node`] through everywhere
@@ -46,6 +49,10 @@ impl Node {
     ///
     /// this should only ever be called once per process!
     pub async fn new(namespace: &str) -> Result<Self, NodeError> {
+        if RUNNING.swap(true, Ordering::AcqRel) {
+            return Err(NodeError::AlreadyRunning);
+        }
+
         // set up the event handler chain
         let handlers = Arc::new(HandlerChain::new());
         let (dispatch, callback) = UpdateDispatch::new(Arc::clone(&handlers));
@@ -75,9 +82,13 @@ impl Node {
         };
 
         // and start veilid
-        let api = veilid_core::api_startup(callback, config)
-            .await
-            .map_err(|e| NodeError::Startup(e.to_string()))?;
+        let api = match veilid_core::api_startup(callback, config).await {
+            Ok(api) => api,
+            Err(e) => {
+                RUNNING.store(false, Ordering::Release);
+                return Err(NodeError::Startup(e.to_string()));
+            }
+        };
         let _ = API.set(api.clone());
 
         // initialise our network status monitoring
@@ -187,6 +198,8 @@ impl Node {
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum NodeError {
+    #[error("a skirt node is already running in this process")]
+    AlreadyRunning,
     #[error("veilid startup failed: {0}")]
     Startup(String),
     #[error("veilid attach failed: {0}")]

@@ -2,6 +2,7 @@ mod cli;
 
 use anyhow::{Context, Result, bail};
 use clap::Parser;
+use skirt_core::config::ServiceSpec;
 use skirt_core::keys::Address;
 use skirt_core::session::{Client, Server};
 use skirt_core::veilid::Node;
@@ -62,9 +63,17 @@ async fn serve(args: cli::ServeArgs) -> Result<()> {
             skirt_core::bridge_accept(&conn, local).await?;
             anyhow::Ok(())
         },
-        None,
+        ServiceSpec::ephemeral(target),
     );
-    server.serve().await?;
+    for service in server.start().await? {
+        println!(
+            "serving {} {} -> {}",
+            service.name().unwrap_or("ephemeral"),
+            service.local(),
+            service.address()
+        );
+    }
+    server.wait_for_shutdown().await;
     Ok(())
 }
 

@@ -1,8 +1,8 @@
 #!/bin/sh
 set -eu
 
-# -d stays in the foreground
+# run a tinyproxy locally
 tinyproxy -d -c /etc/tinyproxy/skirt.conf &
 
-# expose the proxy over skirt
+# and expose it over skirt
 exec skirt serve --target 127.0.0.1:8080 -v
