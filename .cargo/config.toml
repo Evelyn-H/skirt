@@ -1,0 +1,3 @@
+# keep cache / veilid store inside target/ instead of the user cache for cargo run / test.
+[env]
+SKIRT_CACHE = { value = "target/skirt-cache", relative = true, force = true }

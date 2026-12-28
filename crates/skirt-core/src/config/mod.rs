@@ -1,4 +1,6 @@
-//! skirt service configuration.
+//! skirt configuration.
+
+pub mod paths;
 
 use std::net::SocketAddr;
 

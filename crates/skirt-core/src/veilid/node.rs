@@ -1,6 +1,5 @@
 //! veilid node management
 
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -10,6 +9,7 @@ use veilid_core::{
     Crypto, CryptoKind, CryptoSystemGuard, RoutingContext, VeilidAPI, VeilidComponentGuard,
 };
 
+use crate::config::paths;
 use crate::veilid::network::{NetworkWatcher, log_network_stats, watch_network_state};
 use crate::veilid::{HandlerChain, NetworkState, UpdateDispatch, UpdateHandler, UpdateLogger};
 
@@ -57,8 +57,8 @@ impl Node {
         let handlers = Arc::new(HandlerChain::new());
         let (dispatch, callback) = UpdateDispatch::new(Arc::clone(&handlers));
 
-        let data_dir = std::env::var_os("SKIRT_DATA")
-            .map_or_else(|| PathBuf::from(".skirt"), PathBuf::from)
+        let data_dir = paths::cache_dir_from_env()
+            .map_err(|e| NodeError::Startup(e.to_string()))?
             .join(namespace);
 
         // build our configuration
