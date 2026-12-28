@@ -15,9 +15,9 @@ const CONFIG_ENV: &str = "SKIRT_CONFIG";
 const CACHE_ENV: &str = "SKIRT_CACHE";
 
 // config filenames
-const SERVICES_FILE: &str = "services.toml";
-const TUNNELS_FILE: &str = "tunnels.toml";
-const IDENTITIES_FILE: &str = "identities.toml";
+pub const SERVICES_FILE: &str = "services.toml";
+pub const TUNNELS_FILE: &str = "tunnels.toml";
+pub const IDENTITIES_FILE: &str = "identities.toml";
 
 /// resolved config and cache directories.
 #[derive(Debug, Clone)]

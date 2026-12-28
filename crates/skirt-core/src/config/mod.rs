@@ -8,6 +8,7 @@ use std::path::PathBuf;
 
 use crate::keys::{Address, KeyPair};
 pub use files::Configs;
+pub use paths::{IDENTITIES_FILE, SERVICES_FILE, TUNNELS_FILE};
 
 /// either an existing persisted service, or an ephemeral one exposing a local socket.
 #[derive(Debug, Clone)]
@@ -142,7 +143,7 @@ pub enum ConfigError {
     NoHome,
     #[error("invalid name '{0}': use ascii letters, digits, '-' and '_'")]
     InvalidName(String),
-    #[error("'{0}' already exists")]
+    #[error("entry '{0}' already exists")]
     AlreadyExists(String),
     #[error("no entry named '{0}'")]
     NotFound(String),

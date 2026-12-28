@@ -17,44 +17,44 @@ use crate::config::{ConfigError, ServiceConfig, TunnelConfig};
 use crate::keys::{Address, KeyPair};
 
 const SERVICES_TEMPLATE: &str = "\
-# services served by `skirt serve`.
+# services run by `skirt serve`.
 # each service is a [name] table, e.g.:
 #
 # [media]
 # local = \"127.0.0.1:8096\"
-# address = \"<record-address>.vld0\"
+# address = \"<address>.vld0\"
 #
-# `local` is the socket the the service is running on locally.
-# `address` is the record address reachable remotely by skirt clients.
+# `local` is the socket the service listens on.
+# `address` is the service address that skirt clients connect to.
 ";
 
 const TUNNELS_TEMPLATE: &str = "\
-# tunnels run by `skirt tunnel`.
+# tunnels opened by `skirt tunnel`.
 # each tunnel is a [name] table, e.g.:
 #
 # [media]
 # local = \"127.0.0.1:8080\"
-# address = \"<record-address>.vld0\"
+# address = \"<address>.vld0\"
 #
-# `local` is the socket the tunnel will be listening to locally.
-# `address` is the remote service's record address.
+# `local` is the socket the tunnel listens on.
+# `address` is the remote service's address.
 ";
 
 const IDENTITIES_TEMPLATE: &str = "\
-# owner keypairs for service records.
-# used by `skirt serve` to publish new routes.
+# service identities. 
+# these let `skirt serve` host the service at its address.
 #
 # !! private, do not share !!
-# anyone with the keypair for a given record will be able to host a service on it!
+# anyone with a service's identity can take over its address.
 #
-# identities are keyed by record address, e.g.:
+# identities are keyed by service address, e.g.:
 #
-# [\"<record-address>.vld0\"]
+# [\"<address>.vld0\"]
 # public = \"<public-key>.vld0\"
 # secret = \"<secret-key>.vld0\"
 ";
 
-/// helper to real and write local config files
+/// helper to read and write local config files
 /// directories derived from env vars / os defaults, see [`Dirs`]
 pub struct Configs {
     dirs: Dirs,
@@ -103,7 +103,11 @@ impl Configs {
         let used: HashSet<&Address> = entries.values().map(|entry| &entry.address).collect();
         for address in identities.keys() {
             if !used.contains(address) {
-                tracing::warn!(%address, "unused identity in {}", self.dirs.identities_file().to_string_lossy());
+                tracing::warn!(
+                    %address,
+                    "identity for {address} is not used by any service (in {})",
+                    self.dirs.identities_file().to_string_lossy()
+                );
             }
         }
         Ok(services)
@@ -126,14 +130,23 @@ impl Configs {
         address: &Address,
         keypair: &KeyPair,
     ) -> Result<(), ConfigError> {
+        validate_name(name)?;
+        if EntriesFile::from_services(&self.dirs)
+            .load()?
+            .contains_key(name)
+        {
+            return Err(ConfigError::AlreadyExists(name.to_owned()));
+        }
+        // write the identity first,
+        // so a partial failure leaves an unused identity rather than a service with no identity.
+        IdentitiesFile::from(&self.dirs).insert(address, keypair)?;
         EntriesFile::from_services(&self.dirs).add(
             name,
             &ConfigEntry {
                 local,
                 address: address.clone(),
             },
-        )?;
-        IdentitiesFile::from(&self.dirs).insert(address, keypair)
+        )
     }
 
     /// changes a persisted service's local socket.
@@ -453,7 +466,7 @@ mod tests {
             toml_edit::de::from_str(&doc.to_string()).unwrap();
         assert_eq!(parsed["media"], entry);
         // template comments survive
-        assert!(doc.to_string().contains("# services served by"));
+        assert!(doc.to_string().contains("# services run by"));
     }
 
     #[test]

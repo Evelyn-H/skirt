@@ -6,11 +6,11 @@
 use bytes::Bytes;
 use serde::{Deserialize, Serialize};
 use veilid_core::tools::parking_lot::RwLock;
-use veilid_core::{DHTSchema, KeyPair, VeilidAPIError};
+use veilid_core::{DHTSchema, VeilidAPIError};
 
 use crate::codec;
 use crate::config::ServiceConfig;
-use crate::keys::{Address, CRYPTO_KIND};
+use crate::keys::{Address, CRYPTO_KIND, KeyPair};
 use crate::veilid::Node;
 use crate::veilid::error::VeilidError;
 use crate::veilid::retry::{RetryPolicy, with_retry};
@@ -48,10 +48,7 @@ pub async fn create_record(node: &Node) -> Result<(Address, KeyPair), VeilidErro
     let schema = DHTSchema::dflt(SERVICE_SUBKEYS)?;
 
     let descriptor = context.create_dht_record(CRYPTO_KIND, schema, None).await?;
-    let owner = descriptor
-        .owner_keypair()
-        .ok_or(VeilidError::NoOwner)?
-        .clone();
+    let owner = KeyPair::from_veilid(&descriptor.owner_keypair().ok_or(VeilidError::NoOwner)?);
     // `create_dht_record` gives us default encryption, by well, default
     // so we do some juggling to drop the defult encruption,
     // because a skirt address is public anyway and the added encryption key would double the length.
@@ -60,8 +57,9 @@ pub async fn create_record(node: &Node) -> Result<(Address, KeyPair), VeilidErro
     context.close_dht_record(descriptor.key()).await?;
     // reopen without the default encryption key
     let key = address.to_veilid();
+    let writer = owner.to_veilid();
     let _ = with_retry("open service record", RetryPolicy::DHT, || {
-        context.open_dht_record(key.clone(), Some(owner.clone()), None)
+        context.open_dht_record(key.clone(), Some(writer.clone()), None)
     })
     .await?;
 
@@ -86,7 +84,7 @@ impl ServiceWriter {
         })
         .await?;
         tracing::info!(address = %config.address(), "record opened");
-        Self::with_route(node, config.address().clone(), config.keypair().to_veilid()).await
+        Self::with_route(node, config.address().clone(), config.keypair().clone()).await
     }
 
     /// constructs a new service writer with a fresh route for the given record

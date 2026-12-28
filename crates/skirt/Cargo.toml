@@ -1,6 +1,6 @@
 [package]
 name = "skirt"
-description = "a socks5 proxy and tunnel over veilid - cli"
+description = "a tunnel and socks5 proxy over veilid - cli"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
