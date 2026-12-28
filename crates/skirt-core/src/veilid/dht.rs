@@ -40,31 +40,39 @@ pub struct ServiceWriter {
     route: RwLock<OwnedRoute>,
 }
 
+/// creates a new service record.
+/// creates a new dht record, drops the default encryption key, and reopens it bare.
+/// the record stays open on return.
+pub async fn create_record(node: &Node) -> Result<(Address, KeyPair), VeilidError> {
+    let context = node.routing_context()?;
+    let schema = DHTSchema::dflt(SERVICE_SUBKEYS)?;
+
+    let descriptor = context.create_dht_record(CRYPTO_KIND, schema, None).await?;
+    let owner = descriptor
+        .owner_keypair()
+        .ok_or(VeilidError::NoOwner)?
+        .clone();
+    // `create_dht_record` gives us default encryption, by well, default
+    // so we do some juggling to drop the defult encruption,
+    // because a skirt address is public anyway and the added encryption key would double the length.
+    let bare = veilid_core::RecordKey::from_opaque(descriptor.key().opaque(), None);
+    let address = Address::from_veilid(bare);
+    context.close_dht_record(descriptor.key()).await?;
+    // reopen without the default encryption key
+    let key = address.to_veilid();
+    let _ = with_retry("open service record", RetryPolicy::DHT, || {
+        context.open_dht_record(key.clone(), Some(owner.clone()), None)
+    })
+    .await?;
+
+    tracing::info!(address = %address, "new service record created");
+    Ok((address, owner))
+}
+
 impl ServiceWriter {
     /// creates a new service record and opens it
     pub async fn create(node: &Node) -> Result<Self, VeilidError> {
-        let context = node.routing_context()?;
-        let schema = DHTSchema::dflt(SERVICE_SUBKEYS)?;
-
-        let descriptor = context.create_dht_record(CRYPTO_KIND, schema, None).await?;
-        let owner = descriptor
-            .owner_keypair()
-            .ok_or(VeilidError::NoOwner)?
-            .clone();
-        // `create_dht_record` gives us default encryption, by well, default
-        // so we do some juggling to drop the defult encruption,
-        // because a skirt address is public anyway and the added encryption key would double the length.
-        let bare = veilid_core::RecordKey::from_opaque(descriptor.key().opaque(), None);
-        let address = Address::from_veilid(bare);
-        context.close_dht_record(descriptor.key()).await?;
-        // reopen without the default encryption key
-        let key = address.to_veilid();
-        let _ = with_retry("open service record", RetryPolicy::DHT, || {
-            context.open_dht_record(key.clone(), Some(owner.clone()), None)
-        })
-        .await?;
-
-        tracing::info!(address = %address, "new service record created");
+        let (address, owner) = create_record(node).await?;
         Self::with_route(node, address, owner).await
     }
 

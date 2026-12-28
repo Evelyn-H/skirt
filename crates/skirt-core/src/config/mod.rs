@@ -1,52 +1,13 @@
 //! skirt configuration.
 
-pub mod paths;
+pub(crate) mod files;
+pub(crate) mod paths;
 
 use std::net::SocketAddr;
-
-use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
 
 use crate::keys::{Address, KeyPair};
-
-/// everything you need to run a persistent service.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ServiceConfig {
-    name: String,
-    address: Address,
-    keypair: KeyPair,
-    local: SocketAddr,
-}
-
-impl ServiceConfig {
-    pub(crate) fn new(name: String, address: Address, keypair: KeyPair, local: SocketAddr) -> Self {
-        Self {
-            name,
-            address,
-            keypair,
-            local,
-        }
-    }
-
-    /// service name
-    pub fn name(&self) -> &str {
-        &self.name
-    }
-
-    /// stable address of the dht record for this service
-    pub fn address(&self) -> &Address {
-        &self.address
-    }
-
-    /// the owner keypair, needed to write (republish routes) to the record.
-    pub fn keypair(&self) -> &KeyPair {
-        &self.keypair
-    }
-
-    /// the local socket this service is exposing over skirt
-    pub fn local(&self) -> SocketAddr {
-        self.local
-    }
-}
+pub use files::Configs;
 
 /// either an existing persisted service, or an ephemeral one exposing a local socket.
 #[derive(Debug, Clone)]
@@ -93,4 +54,102 @@ impl ServiceSpec {
             ServiceSpecKind::Ephemeral { .. } => None,
         }
     }
+}
+
+/// everything you need to run a persistent service.
+#[derive(Debug, Clone)]
+pub struct ServiceConfig {
+    name: String,
+    address: Address,
+    keypair: KeyPair,
+    local: SocketAddr,
+}
+
+impl ServiceConfig {
+    pub(crate) fn new(name: String, address: Address, keypair: KeyPair, local: SocketAddr) -> Self {
+        Self {
+            name,
+            address,
+            keypair,
+            local,
+        }
+    }
+
+    /// service name
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// stable address of the dht record for this service
+    pub fn address(&self) -> &Address {
+        &self.address
+    }
+
+    /// the owner keypair, needed to write (republish routes) to the record.
+    pub fn keypair(&self) -> &KeyPair {
+        &self.keypair
+    }
+
+    /// the local socket this service is exposing over skirt
+    pub fn local(&self) -> SocketAddr {
+        self.local
+    }
+}
+
+/// config for a tunnel from a local port to a remote service.
+#[derive(Debug, Clone)]
+pub struct TunnelConfig {
+    name: String,
+    address: Address,
+    local: SocketAddr,
+}
+
+impl TunnelConfig {
+    pub(crate) fn new(name: String, address: Address, local: SocketAddr) -> Self {
+        Self {
+            name,
+            address,
+            local,
+        }
+    }
+
+    /// tunnel name.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// the remote service's address.
+    pub fn address(&self) -> &Address {
+        &self.address
+    }
+
+    /// the local socket this tunnel listens on.
+    pub fn local(&self) -> SocketAddr {
+        self.local
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum ConfigError {
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+    #[error(transparent)]
+    Toml(#[from] toml_edit::TomlError),
+    #[error(transparent)]
+    De(#[from] toml_edit::de::Error),
+    #[error("could not locate the home directory")]
+    NoHome,
+    #[error("invalid name '{0}': use ascii letters, digits, '-' and '_'")]
+    InvalidName(String),
+    #[error("'{0}' already exists")]
+    AlreadyExists(String),
+    #[error("no entry named '{0}'")]
+    NotFound(String),
+    #[error("service '{name}' uses {address}, which has no identity in {file}")]
+    MissingIdentity {
+        name: String,
+        address: Address,
+        file: PathBuf,
+    },
 }

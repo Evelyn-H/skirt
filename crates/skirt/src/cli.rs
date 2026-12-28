@@ -35,7 +35,7 @@ pub struct TunnelArgs {
     pub record: String,
 
     /// local address to listen on.
-    #[arg(long, default_value = "127.0.0.1:4242")]
+    #[arg(long, default_value = "127.0.0.1:8080")]
     pub listen: SocketAddr,
 }
 
@@ -68,7 +68,7 @@ pub struct ServiceArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum ServiceCommand {
-    /// create a record, save it to services.toml and identity.toml, print the record key.
+    /// create a record, save it to services.toml and identities.toml, print the record key.
     New {
         /// service name.
         name: String,

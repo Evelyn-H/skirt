@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 
 use etcetera::BaseStrategy;
 
+use crate::config::ConfigError;
+
 /// directory name in the platform base dirs.
 const APP_DIR: &str = "skirt";
 /// config dir env var override .
@@ -15,53 +17,47 @@ const CACHE_ENV: &str = "SKIRT_CACHE";
 // config filenames
 const SERVICES_FILE: &str = "services.toml";
 const TUNNELS_FILE: &str = "tunnels.toml";
-const IDENTITY_FILE: &str = "identity.toml";
-
-#[derive(Debug, thiserror::Error)]
-pub enum DirsError {
-    #[error("could not locate the home directory")]
-    NoHome,
-}
+const IDENTITIES_FILE: &str = "identities.toml";
 
 /// resolved config and cache directories.
 #[derive(Debug, Clone)]
-pub struct Dirs {
+pub(crate) struct Dirs {
     config: PathBuf,
     cache: PathBuf,
 }
 
 impl Dirs {
     /// resolves dirs from the config flag, env vars, and platform defaults (in that order).
-    pub fn from_env(config_flag: Option<PathBuf>) -> Result<Self, DirsError> {
+    pub(crate) fn from_env(config_flag: Option<PathBuf>) -> Result<Self, ConfigError> {
         let env = |k: &str| std::env::var_os(k);
         let config = resolve(Repo::Config, config_flag, env)?;
         let cache = resolve(Repo::Cache, None, env)?;
         Ok(Self { config, cache })
     }
 
-    pub fn config(&self) -> &Path {
+    pub(crate) fn config(&self) -> &Path {
         &self.config
     }
 
-    pub fn cache(&self) -> &Path {
+    pub(crate) fn cache(&self) -> &Path {
         &self.cache
     }
 
-    pub fn services_file(&self) -> PathBuf {
+    pub(crate) fn services_file(&self) -> PathBuf {
         self.config.join(SERVICES_FILE)
     }
 
-    pub fn tunnels_file(&self) -> PathBuf {
+    pub(crate) fn tunnels_file(&self) -> PathBuf {
         self.config.join(TUNNELS_FILE)
     }
 
-    pub fn identity_file(&self) -> PathBuf {
-        self.config.join(IDENTITY_FILE)
+    pub(crate) fn identities_file(&self) -> PathBuf {
+        self.config.join(IDENTITIES_FILE)
     }
 }
 
 /// resolves the cache dir from env and the platform default.
-pub fn cache_dir_from_env() -> Result<PathBuf, DirsError> {
+pub(crate) fn cache_dir_from_env() -> Result<PathBuf, ConfigError> {
     resolve(Repo::Cache, None, |k| std::env::var_os(k))
 }
 
@@ -91,11 +87,11 @@ fn resolve(
     repo: Repo,
     flag: Option<PathBuf>,
     env: impl Fn(&str) -> Option<OsString>,
-) -> Result<PathBuf, DirsError> {
+) -> Result<PathBuf, ConfigError> {
     if let Some(dir) = flag.or_else(|| env(repo.env()).map(PathBuf::from)) {
         return Ok(dir);
     }
-    let base = etcetera::choose_base_strategy().map_err(|_| DirsError::NoHome)?;
+    let base = etcetera::choose_base_strategy().map_err(|_| ConfigError::NoHome)?;
     Ok(repo.dir(&base).join(APP_DIR))
 }
 
@@ -124,7 +120,7 @@ mod tests {
     fn flag_beats_env() {
         let env = |k: &str| (k == CONFIG_ENV).then(|| OsString::from("/env/config"));
         assert_eq!(
-            resolve(Repo::Config, Some(PathBuf::from("/flag/config")), env,).unwrap(),
+            resolve(Repo::Config, Some(PathBuf::from("/flag/config")), env).unwrap(),
             PathBuf::from("/flag/config")
         );
     }
