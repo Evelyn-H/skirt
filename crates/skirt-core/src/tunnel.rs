@@ -1,7 +1,5 @@
 //! forward a local port to one remote service.
 
-use std::net::SocketAddr;
-
 use tokio::net::{TcpListener, TcpStream};
 use veilid_core::tools::spawn_detached;
 
@@ -22,14 +20,14 @@ pub enum TunnelError {
     Quic(#[from] QuicError),
 }
 
-/// listens on the given local socket and forwards every connection to `service`.
-pub async fn tunnel(
+/// forwards every connection accepted by `listener` to `service`.
+pub async fn serve(
     client: Client,
     service: Address,
-    listen: SocketAddr,
+    listener: TcpListener,
 ) -> Result<(), TunnelError> {
-    let listener = TcpListener::bind(listen).await?;
-    tracing::info!(address = %listen, "opened local port");
+    let listen = listener.local_addr()?;
+    tracing::info!(address = %listen, "listening on local port");
 
     loop {
         let (stream, peer) = listener.accept().await?;

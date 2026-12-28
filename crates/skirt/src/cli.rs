@@ -15,12 +15,24 @@ const DEFAULT_PROXY_LOCAL: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOC
 )]
 pub struct Cli {
     /// verbose logging: -v is info, -vv is debug
-    #[arg(short = 'v', long = "verbose", action = clap::ArgAction::Count, global = true)]
+    #[arg(
+        short = 'v',
+        long = "verbose",
+        action = clap::ArgAction::Count,
+        global = true,
+        help_heading = "Global"
+    )]
     pub verbose: u8,
 
     /// directory holding the config files.
     /// defaults to `SKIRT_CONFIG` if set, or else the platform config directory.
-    #[arg(short = 'c', long = "config", value_name = "DIR", global = true)]
+    #[arg(
+        short = 'c',
+        long = "config",
+        value_name = "DIR",
+        global = true,
+        help_heading = "Global"
+    )]
     pub config_dir: Option<PathBuf>,
 
     #[command(subcommand)]
@@ -34,6 +46,8 @@ pub enum Command {
     /// run a socks5 proxy. `<address>.skirt` dns lookups will be forwarded to remote skirt services.
     Proxy(ProxyArgs),
     /// expose local services over skirt.
+    ///
+    /// the address is a bearer capability: anyone who has it can reach the service!
     Serve(ServeArgs),
     /// manage saved services and tunnels
     Config(ConfigArgs),
@@ -42,15 +56,17 @@ pub enum Command {
 #[derive(Debug, Args)]
 pub struct TunnelArgs {
     /// address of the remote service.
-    #[arg(
-        value_name = "ADDRESS",
-        required_unless_present = "only",
-        conflicts_with = "only"
-    )]
+    #[arg(value_name = "ADDRESS", conflicts_with = "only")]
     pub address: Option<Address>,
 
     /// local socket to listen on.
-    #[arg(long, value_name = "LOCAL", default_value_t = DEFAULT_TUNNEL_LOCAL)]
+    #[arg(
+        long,
+        value_name = "LOCAL",
+        default_value_t = DEFAULT_TUNNEL_LOCAL,
+        requires = "address",
+        conflicts_with = "only"
+    )]
     pub local: SocketAddr,
 
     /// tunnels to open, by name from tunnels.toml.
@@ -67,9 +83,6 @@ pub struct ProxyArgs {
 }
 
 #[derive(Debug, Args)]
-#[command(
-    after_help = "the address is a bearer capability: anyone who has it can reach the service!"
-)]
 pub struct ServeArgs {
     /// local socket to expose as a one-off service.
     #[arg(value_name = "LOCAL", conflicts_with = "only")]
@@ -82,14 +95,15 @@ pub struct ServeArgs {
 }
 
 #[derive(Debug, Args)]
-#[command(after_help = "with no subcommand, prints the config and cache directories.")]
 pub struct ConfigArgs {
     #[command(subcommand)]
-    pub command: Option<ConfigCommand>,
+    pub command: ConfigCommand,
 }
 
 #[derive(Debug, Subcommand)]
 pub enum ConfigCommand {
+    /// print the config and cache directories and which config files exist.
+    Dirs,
     /// manage saved services in services.toml.
     #[command(subcommand)]
     Service(ServiceCommand),
@@ -125,6 +139,8 @@ pub enum ServiceCommand {
         #[arg(long)]
         remove_identity: bool,
     },
+    /// list identities not used by any saved service, and remove them after confirmation.
+    PruneIdentities,
 }
 
 #[derive(Debug, Subcommand)]
@@ -231,22 +247,30 @@ mod tests {
     }
 
     #[test]
-    fn tunnel_needs_address_without_only() {
-        assert!(parse(&["tunnel"]).is_err());
+    fn tunnel_bare_runs_all_saved() {
+        let cli = parse(&["tunnel"]).unwrap();
+        let Command::Tunnel(args) = cli.command else {
+            panic!("expected tunnel");
+        };
+        assert!(args.address.is_none());
+        assert_eq!(args.only, [] as [std::string::String; 0]);
+        // --local only applies to an ad-hoc address
+        assert!(parse(&["tunnel", "--local", "127.0.0.1:1"]).is_err());
     }
 
     #[test]
-    fn config_bare_has_no_subcommand() {
-        let cli = parse(&["config"]).unwrap();
+    fn config_requires_subcommand() {
+        assert!(parse(&["config"]).is_err());
+        let cli = parse(&["config", "dirs"]).unwrap();
         let Command::Config(args) = cli.command else {
             panic!("expected config");
         };
-        assert!(args.command.is_none());
+        assert!(matches!(args.command, ConfigCommand::Dirs));
     }
 
     #[test]
     fn config_dir_is_global() {
-        let cli = parse(&["-c", "/tmp/skirt", "config"]).unwrap();
+        let cli = parse(&["-c", "/tmp/skirt", "config", "dirs"]).unwrap();
         assert_eq!(
             cli.config_dir.as_deref(),
             Some(std::path::Path::new("/tmp/skirt"))
@@ -259,17 +283,24 @@ mod tests {
         assert!(matches!(
             cli.command,
             Command::Config(ConfigArgs {
-                command: Some(ConfigCommand::Service(ServiceCommand::New { .. }))
+                command: ConfigCommand::Service(ServiceCommand::New { .. })
             })
         ));
         let cli = parse(&["config", "service", "remove", "media", "--remove-identity"]).unwrap();
         assert!(matches!(
             cli.command,
             Command::Config(ConfigArgs {
-                command: Some(ConfigCommand::Service(ServiceCommand::Remove {
+                command: ConfigCommand::Service(ServiceCommand::Remove {
                     remove_identity: true,
                     ..
-                }))
+                })
+            })
+        ));
+        let cli = parse(&["config", "service", "prune-identities"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::Config(ConfigArgs {
+                command: ConfigCommand::Service(ServiceCommand::PruneIdentities)
             })
         ));
         let cli = parse(&[
@@ -284,7 +315,7 @@ mod tests {
         assert!(matches!(
             cli.command,
             Command::Config(ConfigArgs {
-                command: Some(ConfigCommand::Tunnel(TunnelCommand::New { .. }))
+                command: ConfigCommand::Tunnel(TunnelCommand::New { .. })
             })
         ));
     }

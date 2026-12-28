@@ -1,5 +1,6 @@
 mod cli;
 
+use std::io::Write;
 use std::net::SocketAddr;
 
 use anyhow::{Context, Result, bail};
@@ -68,6 +69,7 @@ async fn serve(configs: &Configs, args: cli::ServeArgs) -> Result<()> {
             .collect()
     };
 
+    println!("starting...");
     let node = Node::new("serve").await?;
     node.attach().await?;
     node.wait_for_network().await?;
@@ -159,17 +161,25 @@ async fn tunnel(configs: &Configs, args: cli::TunnelArgs) -> Result<()> {
                 .collect()
         };
 
+    println!("starting...");
     let node = Node::new("tunnel").await?;
     node.attach().await?;
     node.wait_for_network().await?;
     let client = Client::new(node);
     let mut tasks = tokio::task::JoinSet::new();
     for (name, address, local) in targets {
+        let listener = tokio::net::TcpListener::bind(local)
+            .await
+            .with_context(|| format!("could not listen on {local}"))?;
+        match &name {
+            Some(name) => println!("forwarding {name}: {local} -> {address}"),
+            None => println!("forwarding {local} -> {address}"),
+        }
         let client = client.clone();
         tasks.spawn(async move {
             (
                 name,
-                skirt_core::tunnel::tunnel(client, address, local).await,
+                skirt_core::tunnel::serve(client, address, listener).await,
             )
         });
     }
@@ -190,7 +200,7 @@ fn proxy(_args: cli::ProxyArgs) -> Result<()> {
 
 async fn config(configs: &Configs, args: cli::ConfigArgs) -> Result<()> {
     match args.command {
-        None => {
+        cli::ConfigCommand::Dirs => {
             println!("config directory: {}", configs.config_dir().display());
             for file in [SERVICES_FILE, TUNNELS_FILE, IDENTITIES_FILE] {
                 let exists = configs.config_dir().join(file).exists();
@@ -199,8 +209,8 @@ async fn config(configs: &Configs, args: cli::ConfigArgs) -> Result<()> {
             println!("cache directory: {}", configs.cache_dir().display());
             Ok(())
         }
-        Some(cli::ConfigCommand::Service(command)) => config_service(configs, command).await,
-        Some(cli::ConfigCommand::Tunnel(command)) => config_tunnel(configs, command),
+        cli::ConfigCommand::Service(command) => config_service(configs, command).await,
+        cli::ConfigCommand::Tunnel(command) => config_tunnel(configs, command),
     }
 }
 
@@ -245,6 +255,38 @@ async fn config_service(configs: &Configs, command: cli::ServiceCommand) -> Resu
         } => {
             configs.remove_service(&name, remove_identity)?;
             println!("removed service '{name}'");
+        }
+        cli::ServiceCommand::PruneIdentities => {
+            let mut addresses = configs.unused_identities()?;
+            if addresses.is_empty() {
+                println!("no unused identities");
+                return Ok(());
+            }
+            addresses.sort_by_key(std::string::ToString::to_string);
+            println!("unused identities:");
+            for address in &addresses {
+                println!("  {address}");
+            }
+            let noun = if addresses.len() == 1 {
+                "identity"
+            } else {
+                "identities"
+            };
+            print!("remove {} unused {noun}? [y/N] ", addresses.len());
+            std::io::stdout().flush()?;
+            let mut answer = String::new();
+            std::io::stdin().read_line(&mut answer)?;
+            if matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes") {
+                let removed = configs.remove_identities(&addresses)?;
+                let noun = if removed == 1 {
+                    "identity"
+                } else {
+                    "identities"
+                };
+                println!("removed {removed} {noun}");
+            } else {
+                println!("nothing removed");
+            }
         }
     }
     Ok(())

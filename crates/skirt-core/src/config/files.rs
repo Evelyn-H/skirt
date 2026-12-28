@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
-use toml_edit::{DocumentMut, Table, value};
+use toml_edit::{DocumentMut, RawString, Table, value};
 
 use crate::config::paths::Dirs;
 use crate::config::{ConfigError, ServiceConfig, TunnelConfig};
@@ -105,12 +105,31 @@ impl Configs {
             if !used.contains(address) {
                 tracing::warn!(
                     %address,
-                    "identity for {address} is not used by any service (in {})",
-                    self.dirs.identities_file().to_string_lossy()
+                    file = %self.dirs.identities_file().to_string_lossy(),
+                    "identity is not used by any service; to remove unused identities, run `skirt config service prune-identities`."
                 );
             }
         }
         Ok(services)
+    }
+
+    /// lists identities not used by any saved service.
+    pub fn unused_identities(&self) -> Result<Vec<Address>, ConfigError> {
+        let used: HashSet<Address> = EntriesFile::from_services(&self.dirs)
+            .load()?
+            .values()
+            .map(|entry| entry.address.clone())
+            .collect();
+        let identities = IdentitiesFile::from(&self.dirs).load()?;
+        Ok(identities
+            .into_keys()
+            .filter(|address| !used.contains(address))
+            .collect())
+    }
+
+    /// removes the given identities from identities.toml.
+    pub fn remove_identities(&self, addresses: &[Address]) -> Result<usize, ConfigError> {
+        IdentitiesFile::from(&self.dirs).remove_many(addresses)
     }
 
     /// loads all configured tunnels from tunnels.toml
@@ -310,6 +329,20 @@ impl IdentitiesFile {
         write_doc(&self.path, &doc)?;
         Ok(true)
     }
+
+    fn remove_many(&self, addresses: &[Address]) -> Result<usize, ConfigError> {
+        let mut doc = self.doc()?;
+        let mut removed = 0;
+        for address in addresses {
+            if remove_identity_in_doc(&mut doc, address) {
+                removed += 1;
+            }
+        }
+        if removed > 0 {
+            write_doc(&self.path, &doc)?;
+        }
+        Ok(removed)
+    }
 }
 
 /// checks a service or tunnel name is a bare toml key: ascii alphanumeric, '-' or '_'.
@@ -413,11 +446,38 @@ fn insert_identity_in_doc(doc: &mut DocumentMut, address: &Address, keypair: &Ke
 
 /// removes an identity entry, returning whether it existed.
 fn remove_identity_in_doc(doc: &mut DocumentMut, address: &Address) -> bool {
-    doc.remove(&address.to_string()).is_some()
+    // keys are matched by parsed address, so non-canonical text still works.
+    let key = doc.as_table().iter().find_map(|(key, _)| {
+        (key.parse::<Address>().ok().as_ref() == Some(address)).then(|| key.to_owned())
+    });
+    match key {
+        Some(key) => doc.remove(&key).is_some(),
+        None => false,
+    }
 }
 
 fn parse_doc(text: &str) -> Result<DocumentMut, ConfigError> {
-    Ok(text.parse::<DocumentMut>()?)
+    let mut doc = text.parse::<DocumentMut>()?;
+    // keep the file's leading comments above the entries.
+    let leading = take_leading_comments(&mut doc);
+    doc.as_table_mut().decor_mut().set_prefix(leading);
+    Ok(doc)
+}
+
+/// removes and returns the comments before the first entry
+/// (or the whole comment-only document when there are no entries).
+fn take_leading_comments(doc: &mut DocumentMut) -> RawString {
+    if let Some((_, item)) = doc.as_table_mut().iter_mut().next() {
+        let Some(table) = item.as_table_mut() else {
+            return RawString::default();
+        };
+        let prefix = table.decor().prefix().cloned().unwrap_or_default();
+        table.decor_mut().set_prefix("");
+        return prefix;
+    }
+    let trailing = doc.trailing().clone();
+    doc.set_trailing("");
+    trailing
 }
 
 #[cfg(test)]
@@ -572,5 +632,48 @@ address = \"roy52bis5foovumoukjb6ekqo6zp5bnf73njkvi2o6c5wpnqfkba.vld0\"
 ";
         let parsed: IndexMap<String, ConfigEntry> = toml_edit::de::from_str(text).unwrap();
         assert_eq!(parsed.keys().collect::<Vec<_>>(), ["zeta", "alpha"]);
+    }
+
+    #[test]
+    fn new_entries_append_below_template_comments() {
+        let mut doc = parse_doc(SERVICES_TEMPLATE).unwrap();
+        let entry = ConfigEntry {
+            local: local(8080),
+            address: address(),
+        };
+        insert_entry(&mut doc, "zeta", &entry).unwrap();
+        insert_entry(&mut doc, "alpha", &entry).unwrap();
+        let rendered = doc.to_string();
+        let comment = rendered.find("# services run by").unwrap();
+        let zeta = rendered.find("[zeta]").unwrap();
+        let alpha = rendered.find("[alpha]").unwrap();
+        assert!(comment < zeta, "comments stay at the top");
+        assert!(zeta < alpha, "entries append in insertion order");
+    }
+
+    #[test]
+    fn header_comments_survive_removing_the_first_entry() {
+        let text = "\
+# header comment
+[first]
+local = \"127.0.0.1:8001\"
+address = \"roy52bis5foovumoukjb6ekqo6zp5bnf73njkvi2o6c5wpnqfkba.vld0\"
+";
+        let mut doc = parse_doc(text).unwrap();
+        assert!(remove_entry_in_doc(&mut doc, "first"));
+        assert!(doc.is_empty());
+        // parse what was written (comments only) and add a new entry.
+        let rendered = doc.to_string();
+        assert!(rendered.contains("# header comment"));
+        let mut doc = parse_doc(&rendered).unwrap();
+        let entry = ConfigEntry {
+            local: local(8080),
+            address: address(),
+        };
+        insert_entry(&mut doc, "second", &entry).unwrap();
+        let rendered = doc.to_string();
+        let comment = rendered.find("# header comment").unwrap();
+        let second = rendered.find("[second]").unwrap();
+        assert!(comment < second);
     }
 }
