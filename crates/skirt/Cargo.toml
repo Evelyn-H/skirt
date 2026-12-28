@@ -4,11 +4,16 @@ description = "a tunnel and socks5 proxy over veilid - cli"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords = ["veilid", "tunnel", "proxy", "socks5", "p2p"]
+categories = ["network-programming", "command-line-utilities", "security"]
 
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true
-skirt-core = { path = "../skirt-core", version = "0.1.0" }
+skirt-core = { path = "../skirt-core", version = "0.0.1" }
 tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true

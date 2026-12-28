@@ -3,9 +3,12 @@ resolver = "3"
 members = ["crates/skirt-core", "crates/skirt"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.0.1"
 edition = "2024"
 rust-version = "1.95"
+license = "blessing"
+repository = "https://github.com/Evelyn-H/skirt"
+readme = "README.md"
 
 [workspace.dependencies]
 anyhow = "1"

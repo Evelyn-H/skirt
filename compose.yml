@@ -6,9 +6,25 @@ services:
     image: skirt:base
     entrypoint: ["true"]
 
+  # socks5 proxy for easy setup.
+  # exposes the proxy over port 1080
+  # and opens the veilid port (5150) to ensure reliable connections
+  proxy:
+    build:
+      context: .
+      dockerfile: containers/proxy.Containerfile
+    image: skirt:proxy
+    depends_on:
+      - base
+    ports:
+      - "127.0.0.1:1080:1080"
+      - "5150:5150/tcp"
+      - "5150:5150/udp"
+
   # == testing services ==
   # these are intended for use while developing skirt only!
   # do not share skirt addresses to these containers!
+  # these may be unsafe if used improperly.
 
   testing-sshd:
     build:

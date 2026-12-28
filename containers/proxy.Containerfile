@@ -5,4 +5,4 @@ FROM skirt:base
 
 EXPOSE 1080
 
-CMD ["skirt", "proxy", "--listen", "0.0.0.0:1080"]
+CMD ["proxy", "0.0.0.0:1080"]
