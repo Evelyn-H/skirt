@@ -22,7 +22,7 @@ const SERVICES_TEMPLATE: &str = "\
 #
 # [media]
 # local = \"127.0.0.1:8096\"
-# address = \"<address>.vld0\"
+# address = \"<address>.vld0.skirt\"
 #
 # `local` is the socket the service listens on.
 # `address` is the service address that skirt clients connect to.
@@ -34,7 +34,7 @@ const TUNNELS_TEMPLATE: &str = "\
 #
 # [media]
 # local = \"127.0.0.1:8080\"
-# address = \"<address>.vld0\"
+# address = \"<address>.vld0.skirt\"
 #
 # `local` is the socket the tunnel listens on.
 # `address` is the remote service's address.
@@ -49,9 +49,9 @@ const IDENTITIES_TEMPLATE: &str = "\
 #
 # identities are keyed by service address, e.g.:
 #
-# [\"<address>.vld0\"]
-# public = \"<public-key>.vld0\"
-# secret = \"<secret-key>.vld0\"
+# [\"<address>.vld0.skirt\"]
+# public = \"<public-key>.vld0.public\"
+# secret = \"<secret-key>.vld0.secret\"
 ";
 
 /// helper to read and write local config files
@@ -438,19 +438,22 @@ fn remove_entry_in_doc(doc: &mut DocumentMut, name: &str) -> bool {
 
 /// inserts an identity entry keyed by address.
 fn insert_identity_in_doc(doc: &mut DocumentMut, address: &Address, keypair: &KeyPair) {
-    doc.insert(
-        &address.to_string(),
-        toml_edit::Item::Table(identity_table(keypair)),
-    );
+    // reuse an existing key that parses to this address,
+    // so old text forms do not end up duplicating the entry.
+    let key = identity_key(doc, address).unwrap_or_else(|| address.to_string());
+    doc.insert(&key, toml_edit::Item::Table(identity_table(keypair)));
+}
+
+/// finds the key in the root table that parses to `address`.
+fn identity_key(doc: &DocumentMut, address: &Address) -> Option<String> {
+    doc.as_table().iter().find_map(|(key, _)| {
+        (key.parse::<Address>().ok().as_ref() == Some(address)).then(|| key.to_owned())
+    })
 }
 
 /// removes an identity entry, returning whether it existed.
 fn remove_identity_in_doc(doc: &mut DocumentMut, address: &Address) -> bool {
-    // keys are matched by parsed address, so non-canonical text still works.
-    let key = doc.as_table().iter().find_map(|(key, _)| {
-        (key.parse::<Address>().ok().as_ref() == Some(address)).then(|| key.to_owned())
-    });
-    match key {
+    match identity_key(doc, address) {
         Some(key) => doc.remove(&key).is_some(),
         None => false,
     }

@@ -1,6 +1,9 @@
 //! key types and wrappers
 //!
-//! text form is `<base32-nopad>.<kind>`, lowercase, e.g. `roy52...fkba.vld0`.
+//! text form is `<base32-nopad>.<kind>.<suffix>`, lowercase:
+//! `roy52...fkba.vld0.skirt` for an [`Address`],
+//! `mkqk...rfq.vld0.public` for a [`PublicKey`],
+//! `iiq7...lyua.vld0.secret` for a [`SecretKey`].
 //! a bare `<base32-nopad>` is read as [`CRYPTO_KIND`]. this may change as new versions come out.
 
 use std::fmt;
@@ -20,7 +23,7 @@ pub const CRYPTO_KIND: veilid_core::CryptoKind = veilid_core::CRYPTO_KIND_VLD0;
 pub enum KeyError {
     #[error("invalid base32: {0}")]
     Base32(#[from] data_encoding::DecodeError),
-    #[error("unknown key kind: {0}")]
+    #[error("unknown key kind or suffix: {0}")]
     Kind(String),
 }
 
@@ -130,12 +133,17 @@ fn parse_kind(text: &str) -> Result<veilid_core::CryptoKind, KeyError> {
 
 /// text form, as `FromStr` and `Display`, and through it serde.
 macro_rules! impl_key_serde {
-    ($ty:ty, |$this:ident| $bytes:expr) => {
+    ($ty:ty, suffix = $suffix:literal, |$this:ident| $bytes:expr) => {
         impl FromStr for $ty {
             type Err = KeyError;
 
             fn from_str(text: &str) -> Result<Self, Self::Err> {
-                let (body, kind) = split(text)?;
+                let text = text.to_ascii_lowercase();
+                // the suffix is delimited like the kind: `.<kind>.<suffix>`.
+                let stripped = text
+                    .strip_suffix($suffix)
+                    .and_then(|text| text.strip_suffix('.'));
+                let (body, kind) = split(stripped.unwrap_or(&text))?;
                 Ok(Self::from_parts(kind, &ENCODING.decode(body.as_bytes())?))
             }
         }
@@ -144,7 +152,13 @@ macro_rules! impl_key_serde {
             fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
                 let $this = self;
                 let kind = $this.0.kind().to_string().to_lowercase();
-                write!(f, "{}.{}", ENCODING.encode($bytes).to_lowercase(), kind)
+                write!(
+                    f,
+                    "{}.{}.{}",
+                    ENCODING.encode($bytes).to_lowercase(),
+                    kind,
+                    $suffix
+                )
             }
         }
 
@@ -163,9 +177,19 @@ macro_rules! impl_key_serde {
     };
 }
 
-impl_key_serde!(Address, |key| key.0.opaque().ref_value().as_ref());
-impl_key_serde!(PublicKey, |key| key.0.ref_value().as_ref());
-impl_key_serde!(SecretKey, |key| key.0.ref_value().as_ref());
+impl_key_serde!(Address, suffix = "skirt", |key| key
+    .0
+    .opaque()
+    .ref_value()
+    .as_ref());
+impl_key_serde!(PublicKey, suffix = "public", |key| key
+    .0
+    .ref_value()
+    .as_ref());
+impl_key_serde!(SecretKey, suffix = "secret", |key| key
+    .0
+    .ref_value()
+    .as_ref());
 
 macro_rules! impl_key_debug {
     ($ty:ty) => {
@@ -197,9 +221,36 @@ mod tests {
     #[test]
     fn address_roundtrips() {
         let key: Address = SAMPLE.parse().unwrap();
-        assert_eq!(key.to_string(), format!("{SAMPLE}.vld0"));
+        assert_eq!(key.to_string(), format!("{SAMPLE}.vld0.skirt"));
+        assert_eq!(key, format!("{SAMPLE}.vld0.skirt").parse().unwrap());
+        assert_eq!(key, format!("{SAMPLE}.VLD0.SKIRT").parse().unwrap());
+        assert_eq!(key, format!("{SAMPLE}.skirt").parse().unwrap());
         assert_eq!(key, format!("{SAMPLE}.vld0").parse().unwrap());
         assert_eq!(key, format!("{SAMPLE}.VLD0").parse().unwrap());
+    }
+
+    #[test]
+    fn key_text_forms_carry_their_own_suffix() {
+        let public: PublicKey = SAMPLE.parse().unwrap();
+        assert_eq!(public.to_string(), format!("{SAMPLE}.vld0.public"));
+        let secret: SecretKey = SAMPLE.parse().unwrap();
+        assert_eq!(secret.to_string(), format!("{SAMPLE}.vld0.secret"));
+        for key in [SAMPLE, &format!("{SAMPLE}.VLD0")] {
+            assert_eq!(key.parse::<PublicKey>().unwrap(), public);
+            assert_eq!(key.parse::<SecretKey>().unwrap(), secret);
+        }
+    }
+
+    #[test]
+    fn wrong_suffix_is_rejected() {
+        assert!(matches!(
+            format!("{SAMPLE}.vld0.secret").parse::<PublicKey>(),
+            Err(KeyError::Kind(_))
+        ));
+        assert!(matches!(
+            format!("{SAMPLE}.vld0.skirt").parse::<PublicKey>(),
+            Err(KeyError::Kind(_))
+        ));
     }
 
     #[test]
@@ -227,7 +278,10 @@ mod tests {
     #[test]
     fn parsing_does_not_judge_length() {
         // size is per crypto kind and veilid's to enforce on use
-        assert_eq!("aaaa".parse::<Address>().unwrap().to_string(), "aaaa.vld0");
+        assert_eq!(
+            "aaaa".parse::<Address>().unwrap().to_string(),
+            "aaaa.vld0.skirt"
+        );
     }
 
     #[test]
@@ -250,7 +304,7 @@ mod tests {
     #[test]
     fn hostname_components_are_valid() {
         let key: Address = SAMPLE.parse().unwrap();
-        let hostname = format!("{key}.skirt");
+        let hostname = key.to_string();
         for label in hostname.split('.') {
             assert!(label.len() <= 63, "{label}");
             assert!(

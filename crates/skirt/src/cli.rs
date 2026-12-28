@@ -43,7 +43,7 @@ pub struct Cli {
 pub enum Command {
     /// forward a local socket to a remote service.
     Tunnel(TunnelArgs),
-    /// run a socks5 proxy. `<address>.skirt` dns lookups will be forwarded to remote skirt services.
+    /// run a socks5 proxy. `.skirt` dns lookups will be forwarded to remote skirt services.
     Proxy(ProxyArgs),
     /// expose local services over skirt.
     ///
