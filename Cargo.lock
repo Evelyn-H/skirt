@@ -2993,7 +2993,7 @@ checksum = "cec46f711611ccc34f2e73b2c8a1ae785dc993c84467a374c7f9f70cc30acfb5"
 
 [[package]]
 name = "skirt"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "anyhow",
  "clap",
@@ -3005,7 +3005,7 @@ dependencies = [
 
 [[package]]
 name = "skirt-core"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "arc-swap",
  "bytes",
