@@ -118,7 +118,13 @@ pub(crate) fn connect(endpoint: &Endpoint) -> Result<quinn::Connecting, QuicErro
 
 /// opens a bidirectional stream and copies bytes between it and the local socket.
 pub async fn bridge_open(conn: &quinn::Connection, local: TcpStream) -> Result<(), QuicError> {
-    let (send, recv) = conn.open_bi().await?;
+    let (mut send, recv) = conn.open_bi().await?;
+    // quinn only tells the peer a stream exists when a STREAM frame arrives,
+    // without this, a server-speaks-first protocol deadlocks.
+    // the peer blocks in accept_bi while the client waits to read.
+    // writing zero bytes queues an empty STREAM frame that opens the stream.
+    // guarded by `zero_write_opens_stream`, reconsider if that test ever fails.
+    send.write(&[]).await.map_err(std::io::Error::from)?;
     copy(conn, local, send, recv).await
 }
 
@@ -304,6 +310,28 @@ mod tests {
         assert_eq!(response, b"pong");
 
         copy.await.expect("copy task").expect("copy");
+        server_task.await.expect("server task");
+    }
+
+    #[tokio::test]
+    async fn zero_write_opens_stream() {
+        let (server_conn, client_conn) = connected().await;
+
+        // server speaks first:
+        // it must see the stream before the client sends a single byte of data.
+        let server_task = tokio::spawn(async move {
+            let (mut send, _recv) = server_conn.accept_bi().await.expect("accept_bi");
+            send.write_all(b"hi").await.expect("write");
+            send.finish().expect("finish");
+            server_conn.closed().await;
+        });
+
+        let (mut send, mut recv) = client_conn.open_bi().await.expect("open_bi");
+        send.write(&[]).await.expect("zero write");
+        let greeting = recv.read_to_end(16).await.expect("read");
+        assert_eq!(greeting, b"hi");
+
+        client_conn.close(0u32.into(), b"");
         server_task.await.expect("server task");
     }
 

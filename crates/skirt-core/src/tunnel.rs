@@ -37,8 +37,13 @@ pub async fn serve(
         let client = client.clone();
         let service = service.clone();
         spawn_detached("tunnel_connection", async move {
-            if let Err(e) = serve_connection(client, service, stream).await {
-                tracing::warn!(error = %e, "tunnel connection failed");
+            if let Err(e) = serve_connection(client, service.clone(), stream).await {
+                tracing::warn!(
+                    error = %crate::error_chain(&e),
+                    service = %service,
+                    ?peer,
+                    "tunnel connection failed"
+                );
             }
         });
     }

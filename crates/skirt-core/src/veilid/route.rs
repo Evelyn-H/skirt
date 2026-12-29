@@ -73,7 +73,14 @@ impl Drop for OwnedRoute {
     fn drop(&mut self) {
         match self.node.api().release_private_route(self.id.clone()) {
             Ok(()) => tracing::info!(route = %self.id, "route released"),
-            Err(e) => tracing::warn!(route = %self.id, error = %e, "route release failed"),
+            Err(e) => match &e {
+                // route was already dead or the api is shutting down
+                veilid_core::VeilidAPIError::InvalidArgument { .. }
+                | veilid_core::VeilidAPIError::NotInitialized => {
+                    tracing::debug!(route = %self.id, error = %e, "route already released");
+                }
+                _ => tracing::warn!(route = %self.id, error = %e, "route release failed"),
+            },
         }
     }
 }

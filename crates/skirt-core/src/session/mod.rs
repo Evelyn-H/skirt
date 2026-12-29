@@ -2,8 +2,11 @@ mod client;
 mod link;
 mod server;
 
+use std::fmt;
+
 use bytes::Bytes;
 pub use client::{Client, ClientError, ClientSession};
+use data_encoding::HEXLOWER;
 pub use link::FRAME_SEQUENCING;
 pub(crate) use link::Link;
 pub use server::{Server, ServerError, StartedService};
@@ -47,12 +50,18 @@ impl SessionId {
     }
 }
 
+impl fmt::Display for SessionId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&HEXLOWER.encode(&self.0))
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum SessionError {
     #[error("session id must be {SESSION_ID_LEN} bytes, got {0}")]
     Length(usize),
-    #[error("no route to a client yet")]
+    #[error("session does not exist")]
     NoRoute,
 }
 

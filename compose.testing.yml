@@ -1,0 +1,65 @@
+# testing-only services. 
+# not user-facing, may be unsafe if used improperly.
+# do not share skirt addresses from these containers!
+#
+# run this file on its own:
+#   podman compose -f compose.testing.yml up testing-sshd
+#   podman compose -f compose.testing.yml up stress-server stress-client
+#   podman compose -f compose.testing.yml down
+
+services:
+  base:
+    build:
+      context: .
+      dockerfile: containers/Containerfile
+    image: skirt:base
+    entrypoint: ["true"]
+
+  testing-sshd:
+    build:
+      context: .
+      dockerfile: containers/testing/sshd.Containerfile
+    image: skirt:sshd
+    network_mode: host
+    depends_on:
+      - base
+
+  testing-http-proxy:
+    build:
+      context: .
+      dockerfile: containers/testing/http-proxy.Containerfile
+    image: skirt:http-proxy
+    network_mode: host
+    depends_on:
+      - base
+
+  stress-server:
+    build:
+      context: .
+      dockerfile: containers/testing/stress/server.Containerfile
+    image: skirt:stress-server
+    network_mode: host
+    depends_on:
+      - base
+    volumes:
+      - ./target/stress:/shared
+    environment:
+      PAYLOAD_MB: ${PAYLOAD_MB:-4}
+
+  stress-client:
+    build:
+      context: .
+      dockerfile: containers/testing/stress/client.Containerfile
+    image: skirt:stress-client
+    network_mode: host
+    depends_on:
+      - base
+      - stress-server
+    volumes:
+      - ./target/stress:/shared
+    environment:
+      SCENARIO: ${SCENARIO:-all}
+      COUNT: ${COUNT:-8}
+      CONCURRENCY: ${CONCURRENCY:-4}
+      TIMEOUT_SECS: ${TIMEOUT_SECS:-30}
+      PAYLOAD_MB: ${PAYLOAD_MB:-4}

@@ -16,11 +16,16 @@ use crate::veilid::Node;
 use crate::veilid::error::VeilidError;
 use crate::wire::Message;
 
-/// sequencing for our safetry route for outgoing data.
+/// sequencing for our safety route for outgoing data.
 /// unordered is ideal to let quic take as much control as possible,
 /// avoiding double retransmission logic from underlying tcp connections.
-/// (private routes for incoming data use a different sequnecing, see: [`crate::veilid::route::ROUTE_SEQUENCING`])
-pub const FRAME_SEQUENCING: Sequencing = Sequencing::PreferUnordered;
+/// (private routes for incoming data use a different sequencing, see: [`crate::veilid::route::ROUTE_SEQUENCING`])
+///
+/// as of 0.6.0, veilid's automatic unordered safety route selection is unreliable
+/// (untested routes picked, frequent allocation failures, connectivity issues),
+/// so we use ordered until that is fixed.
+// pub const FRAME_SEQUENCING: Sequencing = Sequencing::PreferUnordered;
+pub const FRAME_SEQUENCING: Sequencing = Sequencing::PreferOrdered;
 
 /// links a quic endpoint to a remove veilid route,
 /// sending all frames put on the receiver over veilid to the other end.
@@ -95,15 +100,36 @@ impl Link {
 
     /// waits for the peer's connection and completes the quic handshake (server side).
     pub(crate) async fn accept(&self) -> Result<quinn::Connection, QuicError> {
+        let started = std::time::Instant::now();
+        tracing::info!(session = %self.id(), "waiting for quic connection");
         let Some(incoming) = self.endpoint.accept().await else {
             return Err(QuicError::Closed);
         };
-        Ok(incoming.await?)
+        tracing::info!(
+            session = %self.id(),
+            elapsed_ms = started.elapsed().as_millis(),
+            "quic first packet received"
+        );
+        let conn = incoming.await?;
+        tracing::info!(
+            session = %self.id(),
+            elapsed_ms = started.elapsed().as_millis(),
+            "quic handshake completed"
+        );
+        Ok(conn)
     }
 
     /// asks the service at the other end to connect (client side).
     pub(crate) async fn connect(&self) -> Result<quinn::Connection, QuicError> {
-        Ok(quic::connect(&self.endpoint)?.await?)
+        let started = std::time::Instant::now();
+        tracing::info!(session = %self.id(), "quic handshake starting");
+        let conn = quic::connect(&self.endpoint)?.await?;
+        tracing::info!(
+            session = %self.id(),
+            elapsed_ms = started.elapsed().as_millis(),
+            "quic handshake completed"
+        );
+        Ok(conn)
     }
 
     /// it's so over.
@@ -119,7 +145,7 @@ impl Inner {
             if let Err(e) = self.send(datagram).await {
                 // likely the peer's route is being replaced.
                 // we can just drop the frame and let quic deal with the loss.
-                tracing::info!(error = %e, "send failed, frame dropped");
+                tracing::info!(error = %e, session = %self.session, "send failed, frame dropped");
             }
         }
     }
@@ -127,6 +153,12 @@ impl Inner {
     /// sends one frame over a veilid `app_message`.
     async fn send(&self, datagram: Bytes) -> Result<(), VeilidError> {
         let target = self.target.load_full();
+        tracing::debug!(
+            session = %self.session,
+            route = %*target,
+            len = datagram.len(),
+            "quic frame sent"
+        );
         self.rc
             .app_message(
                 Target::RouteId((*target).clone()),

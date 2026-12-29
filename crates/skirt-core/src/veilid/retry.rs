@@ -98,7 +98,7 @@ where
                         last: error,
                     });
                 }
-                tracing::warn!(
+                tracing::info!(
                     label,
                     attempt = attempts,
                     delay_ms = backoff.as_millis(),

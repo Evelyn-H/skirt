@@ -2,6 +2,7 @@
 /target
 /.vscode
 /.skirt
+/dev
 *.test
 *.md
 !README.md
