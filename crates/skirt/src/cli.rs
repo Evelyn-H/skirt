@@ -1,4 +1,4 @@
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, ToSocketAddrs};
 use std::path::PathBuf;
 
 use clap::{Args, Parser, Subcommand};
@@ -11,7 +11,7 @@ const DEFAULT_PROXY_LOCAL: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOC
 #[command(
     name = "skirt",
     version,
-    about = "a tunnel and socks5 proxy over veilid"
+    about = "an anonymous and private network tunnel over veilid"
 )]
 pub struct Cli {
     /// verbose logging: -v is info, -vv is debug
@@ -24,7 +24,7 @@ pub struct Cli {
     )]
     pub verbose: u8,
 
-    /// directory holding the config files.
+    /// config file directory.
     /// defaults to `SKIRT_CONFIG` if set, or else the platform config directory.
     #[arg(
         short = 'c',
@@ -59,11 +59,13 @@ pub struct TunnelArgs {
     #[arg(value_name = "ADDRESS", conflicts_with = "only")]
     pub address: Option<Address>,
 
-    /// local socket to listen on.
+    /// local socket to listen on: PORT or HOST:PORT.
+    /// defaults to `localhost` if no host is specified.
     #[arg(
         long,
         value_name = "LOCAL",
         default_value_t = DEFAULT_TUNNEL_LOCAL,
+        value_parser = parse_local,
         requires = "address",
         conflicts_with = "only"
     )]
@@ -77,15 +79,23 @@ pub struct TunnelArgs {
 
 #[derive(Debug, Args)]
 pub struct ProxyArgs {
-    /// local socket to listen on.
-    #[arg(value_name = "LOCAL", default_value_t = DEFAULT_PROXY_LOCAL)]
+    /// local socket to listen on: PORT or HOST:PORT.
+    #[arg(
+        value_name = "LOCAL",
+        default_value_t = DEFAULT_PROXY_LOCAL,
+        value_parser = parse_local
+    )]
     pub local: SocketAddr,
 }
 
 #[derive(Debug, Args)]
 pub struct ServeArgs {
-    /// local socket to expose as a one-off service.
-    #[arg(value_name = "LOCAL", conflicts_with = "only")]
+    /// local socket to expose as a one-off service: PORT or HOST:PORT.
+    #[arg(
+        value_name = "LOCAL",
+        value_parser = parse_local,
+        conflicts_with = "only"
+    )]
     pub local: Option<SocketAddr>,
 
     /// services to run, by name from services.toml.
@@ -119,14 +129,16 @@ pub enum ServiceCommand {
     New {
         /// service name.
         name: String,
-        /// local socket to expose.
+        /// local socket to expose: PORT or HOST:PORT.
+        #[arg(value_parser = parse_local)]
         local: SocketAddr,
     },
     /// change the local socket a service exposes.
     SetLocal {
         /// service name.
         name: String,
-        /// local socket to expose.
+        /// local socket to expose: PORT or HOST:PORT.
+        #[arg(value_parser = parse_local)]
         local: SocketAddr,
     },
     /// list saved services.
@@ -149,7 +161,8 @@ pub enum TunnelCommand {
     New {
         /// tunnel name.
         name: String,
-        /// local socket to listen on.
+        /// local socket to listen on: PORT or HOST:PORT.
+        #[arg(value_parser = parse_local)]
         local: SocketAddr,
         /// address of the remote service.
         address: Address,
@@ -158,7 +171,8 @@ pub enum TunnelCommand {
     SetLocal {
         /// tunnel name.
         name: String,
-        /// local socket to listen on.
+        /// local socket to listen on: PORT or HOST:PORT.
+        #[arg(value_parser = parse_local)]
         local: SocketAddr,
     },
     /// list saved tunnels.
@@ -168,6 +182,28 @@ pub enum TunnelCommand {
         /// tunnel name.
         name: String,
     },
+}
+
+/// cli convenience for LOCAL args:
+/// a bare port defaults to 127.0.0.1,
+/// a hostname with port gets resolved (ipv4 preferred),
+/// or ip:port parsed as `SocketAddr` verbatim.
+fn parse_local(text: &str) -> Result<SocketAddr, String> {
+    const EXPECTED: &str = "expected PORT, HOST:PORT or IP:PORT";
+    if let Ok(port) = text.parse::<u16>() {
+        return Ok(SocketAddr::from((Ipv4Addr::LOCALHOST, port)));
+    }
+    if let Ok(addr) = text.parse::<SocketAddr>() {
+        return Ok(addr);
+    }
+    let addrs = text.to_socket_addrs().map_err(|_| EXPECTED.to_owned())?;
+    let addrs: Vec<_> = addrs.collect();
+    addrs
+        .iter()
+        .find(|addr| addr.is_ipv4())
+        .or_else(|| addrs.first())
+        .copied()
+        .ok_or_else(|| EXPECTED.to_owned())
 }
 
 #[cfg(test)]
@@ -232,6 +268,38 @@ mod tests {
             panic!("expected tunnel");
         };
         assert_eq!(args.local, SocketAddr::from(([127, 0, 0, 1], 4242)));
+    }
+
+    #[test]
+    fn bare_port_is_localhost() {
+        let cli = parse(&["serve", "9000"]).unwrap();
+        let Command::Serve(args) = cli.command else {
+            panic!("expected serve");
+        };
+        assert_eq!(args.local, Some(SocketAddr::from(([127, 0, 0, 1], 9000))));
+        let cli = parse(&["tunnel", "--local", "4242", ADDRESS]).unwrap();
+        let Command::Tunnel(args) = cli.command else {
+            panic!("expected tunnel");
+        };
+        assert_eq!(args.local, SocketAddr::from(([127, 0, 0, 1], 4242)));
+    }
+
+    #[test]
+    fn local_hostname_resolves() {
+        let cli = parse(&["serve", "localhost:9000"]).unwrap();
+        let Command::Serve(args) = cli.command else {
+            panic!("expected serve");
+        };
+        assert_eq!(args.local, Some(SocketAddr::from(([127, 0, 0, 1], 9000))));
+    }
+
+    #[test]
+    fn bad_local_is_rejected() {
+        let err = parse(&["serve", "not-a-socket"]).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("expected PORT, HOST:PORT or IP:PORT")
+        );
     }
 
     #[test]

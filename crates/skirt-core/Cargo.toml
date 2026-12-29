@@ -1,6 +1,6 @@
 [package]
 name = "skirt-core"
-description = "a tunnel and socks5 proxy over veilid - library"
+description = "an anonymous and private network tunnel over veilid - library"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

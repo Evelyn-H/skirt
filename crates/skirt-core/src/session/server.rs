@@ -207,7 +207,10 @@ impl Server {
         self.inner.sessions.close(id);
     }
 
-    /// finds the running service for a given route (if there is one)
+    /// finds the running service for a given route.
+    /// only used to check the request is for a live service:
+    /// once a session exists, frames are demuxed by session id
+    /// and the route is never checked, so a late hello for a route that just died is still answered.
     fn service_by_route(&self, route: &RouteId) -> Option<(Arc<ServiceWriter>, ServiceHandler)> {
         let services = self.inner.services.read();
         services
@@ -345,6 +348,8 @@ impl UpdateHandler for Handler {
                     Err(_) => rejected(RejectionReason::Unknown),
                 };
                 let bytes = reply.encode()?;
+                // must be answered within veilid's rpc timeout (5s),
+                // after which the call can no longer be replied to.
                 server.inner.node.api().app_call_reply(id, bytes).await?;
                 Ok(())
             },
@@ -390,7 +395,9 @@ impl UpdateHandler for Handler {
             tracing::warn!("failed to upgrade server arc in event handler");
             return;
         };
-        // one of our service routes died: rotate it
+        // one of our service routes died: rotate it.
+        // releasing a route also pushes it onto dead_routes,
+        // so ignore ids we no longer own.
         for route in &change.dead_routes {
             let Some((writer, _)) = server.service_by_route(route) else {
                 continue;

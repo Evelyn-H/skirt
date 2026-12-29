@@ -21,6 +21,8 @@ pub enum TunnelError {
 }
 
 /// forwards every connection accepted by `listener` to `service`.
+/// a dead session only drops its local connections:
+/// the listener stays up and the next connection makes a fresh session.
 pub async fn serve(
     client: Client,
     service: Address,

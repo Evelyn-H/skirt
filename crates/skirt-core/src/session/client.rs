@@ -245,6 +245,9 @@ impl Client {
             .ok_or(SessionError::NoRoute)?;
 
         // allocate a new local route
+        // the superseded route is not released explicitly:
+        // it is left to the 5 min lru inside of veilid,
+        // since releasing could pull a route an in-flight rpc uses.
         let route = OwnedRoute::alloc(&self.inner.node).await?;
         // and send it to the remote service
         self.route_update(id, &target, &route).await?;
@@ -364,6 +367,7 @@ impl UpdateHandler for Handler {
             tracing::warn!("failed to upgrade client arc in event handler");
             return;
         };
+        // a dead watch reports count == 0 or no subkeys.
         if change.count == 0 || change.subkeys.is_empty() {
             tracing::warn!(record = %change.key, "received empty value change from watch");
             return;
@@ -401,7 +405,9 @@ impl UpdateHandler for Handler {
                 }
             }
 
-            // an imported service route died, refresh it
+            // an imported service route died, refresh it.
+            // releasing an imported route pushes it onto dead_remote_routes too,
+            // so only routes still held by a session are refreshed.
             for route in &dead_remote_routes {
                 let addresses: HashSet<Address> = client
                     .inner

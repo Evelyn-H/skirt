@@ -67,6 +67,9 @@ impl OwnedRoute {
 }
 
 impl Drop for OwnedRoute {
+    // the caller owns the route:
+    // veilid reclaims nothing by default.
+    // we have to ensure we clean up private routes appropriately.
     fn drop(&mut self) {
         match self.node.api().release_private_route(self.id.clone()) {
             Ok(()) => tracing::info!(route = %self.id, "route released"),

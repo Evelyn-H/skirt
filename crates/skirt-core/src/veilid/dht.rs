@@ -43,6 +43,7 @@ pub struct ServiceWriter {
 /// creates a new service record.
 /// creates a new dht record, drops the default encryption key, and reopens it bare.
 /// the record stays open on return.
+/// local only: no need to be attached to the network.
 pub async fn create_record(node: &Node) -> Result<(Address, KeyPair), VeilidError> {
     let context = node.routing_context()?;
     let schema = DHTSchema::dflt(SERVICE_SUBKEYS)?;
@@ -143,6 +144,9 @@ impl ServiceWriter {
                     .await?;
                 match result {
                     None => Ok(()),
+                    // Some(_) means a competing write won the race
+                    // (or the network already held our value),
+                    // treat as retryable.
                     Some(_) => Err(VeilidAPIError::try_again("lost write race")),
                 }
             }
