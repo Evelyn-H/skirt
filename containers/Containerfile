@@ -15,9 +15,11 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 FROM debian:bookworm-slim
 COPY --from=build /usr/local/bin/skirt /usr/local/bin/skirt
 
-# veilid node store kept across restarts.
-ENV SKIRT_CACHE=/var/lib/skirt
-VOLUME /var/lib/skirt
+# veilid node store and config files. 
+ENV SKIRT_CACHE=/var/lib/skirt/cache
+ENV SKIRT_CONFIG=/var/lib/skirt/config
+# mount a volume at /var/lib/skirt to keep them across container runs, 
+# e.g. compose's named volume or `-v skirt-data:/var/lib/skirt`.
 
 # veilid listens on 5150 tcp+udp by default. run with e.g.:
 #   podman run -p 5150:5150/tcp -p 5150:5150/udp ...
